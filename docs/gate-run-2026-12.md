@@ -90,27 +90,24 @@ The same kind of market. `--seconds` is the quiet probe interval plus 60 (360 un
 M=<market> && .venv/bin/raw-recorder --config $C fault channel-stall --market $M --channel book --seconds 360 | tee -a ~/gate-faults.json
 ```
 
-### 16:40: start the close-window script (game at 17:00)
+### 15:55: start the close-window script (game at 17:00)
 
-Three markets of 17:00 games: one each if several games start then, otherwise the same game's markets. Inside `tmux` (`tmux new -s gate`):
+Start it once the quiet stall has returned; any time before 16:50 works. It waits for each fault's time by itself, so you needn't be there after this. It runs four faults:
+
+- 16:51 sequence skip on M1, 16:54 stall on M2, 16:57 resubscribe on M3: three markets of 17:00 games, one each if several games start then, otherwise the same game's markets;
+- 17:20 the dense-window resubscribe on M4: a market of a game that started at 17:00. Nobody checks `status` before it, so M4 must be a market no earlier fault's gap can still be open on: a second 17:00 game's market, or else M1 (its skip ends by 16:54). Not M2 or M3.
+
+Claude can pick all four from the mirror. Inside `tmux` (`tmux new -s gate`):
 
 ```bash
-cd ~/clv-harness && C=tools/raw_recorder/config.gate.toml && START="2026-12-12 17:00" && M1=<market> && M2=<market> && M3=<market>
+cd ~/clv-harness && C=tools/raw_recorder/config.gate.toml && START="2026-12-12 17:00" && M1=<market> && M2=<market> && M3=<market> && M4=<market>
 ```
 
 ```bash
-S=$(date -d "$START" +%s); at() { t=$(( S - $1 - $(date +%s) )); [ "$t" -gt 0 ] && sleep "$t"; date; }; F=~/gate-faults.json; at 540; .venv/bin/raw-recorder --config $C fault sequence-skip --market $M1 --channel book --timeout 150 | tee -a $F; at 360; .venv/bin/raw-recorder --config $C fault channel-stall --market $M2 --channel book --seconds 60 | tee -a $F; at 180; .venv/bin/raw-recorder --config $C fault resubscribe --market $M3 | tee -a $F
+S=$(date -d "$START" +%s); at() { t=$(( S - $1 - $(date +%s) )); [ "$t" -gt 0 ] && sleep "$t"; date; }; F=~/gate-faults.json; at 540; .venv/bin/raw-recorder --config $C fault sequence-skip --market $M1 --channel book --timeout 150 | tee -a $F; at 360; .venv/bin/raw-recorder --config $C fault channel-stall --market $M2 --channel book --seconds 60 | tee -a $F; at 180; .venv/bin/raw-recorder --config $C fault resubscribe --market $M3 | tee -a $F; at -1200; .venv/bin/raw-recorder --config $C fault resubscribe --market $M4 | tee -a $F
 ```
 
-It runs the three faults at 16:51, 16:54 and 16:57, printing the time before each. Detach with `Ctrl-b d`; `tmux attach -t gate` to look again.
-
-### 17:15: dense-window resubscribe (17:20)
-
-A market of a game that started at 17:00:
-
-```bash
-M=<market> && .venv/bin/raw-recorder --config $C fault resubscribe --market $M | tee -a ~/gate-faults.json
-```
+It prints the time before each fault. Detach with `Ctrl-b d`; `tmux attach -t gate` to look again. Afterwards (that evening is fine), check the four results in `~/gate-faults.json`. A fault not applied can't be repeated within the hour today: day 2's fault of the same kind still counts, so tell Claude when you report the run.
 
 ## Sun 12-13, day 2
 
@@ -138,11 +135,11 @@ As on day 1, on a market of the 15:00 game.
 
 ### 14:40: start the close-window script (game at 15:00)
 
-As on day 1, with `START="2026-12-13 15:00"` and three markets of 15:00 games. Faults at 14:51, 14:54 and 14:57.
+As on day 1, with `START="2026-12-13 15:00"`, three markets of 15:00 games as M1–M3, and M4 a market of a game that started at 15:00. Faults at 14:51, 14:54, 14:57 and the dense-window resubscribe at 15:20. Saturday's tmux session may still be open, so name this one `gate2` (`tmux new -s gate2`).
 
-### 15:15: dense-window resubscribe (15:20)
+### 15:25: check the script
 
-As on day 1, on a game that started at 15:00.
+`tmux attach -t gate2`: the 15:20 resubscribe has run. Then `status`: both channels connected and no resync pending.
 
 ## Mon 12-14: end of injection
 
