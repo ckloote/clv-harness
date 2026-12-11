@@ -34,7 +34,7 @@ The pilot found a resubscribe bug, fixed by PR #36 (merged). Step 2 of the 12-10
    cd ~/clv-harness && git pull --ff-only
    ```
 
-3. Check the recorder: `.venv/bin/raw-recorder status` should end `overall: OK`.
+3. Check the recorder: `.venv/bin/raw-recorder status` should end `overall: OK`. `overall: WARN` is also fine if it comes only from reconnects: the `novig/` lines list `disconnects`, but every other check is clean (`sequence gaps 0`, `0 unanswered, 0 skipped`, pings equal pongs, and the last frame only seconds ago). A venue close (`'closed'`) during the game's capture window gives that WARN, and the gate plan doesn't treat it as a fault. Any other WARN or FAIL: ask Claude before going on.
 4. **(Pi, root):** check that `tmux` is installed (`tmux -V`; if not, `sudo apt install tmux`), and that the hardware is healthy (`sudo vcgencmd get_throttled` prints `throttled=0x0`).
 5. On the workstation, check that the mirror is current: `cat ~/code/clv-harness/archive/sealed_through.json` should be under an hour old.
 
