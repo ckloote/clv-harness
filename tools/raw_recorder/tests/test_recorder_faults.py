@@ -190,10 +190,11 @@ async def test_a_sequence_skip_drops_one_delta_and_the_recorder_resyncs(tmp_path
 async def test_a_channel_stall_drops_deltas_for_its_duration_but_passes_replies(tmp_path):
     async with Rig(tmp_path, new_state()) as rig:
         cid = rig.streams[0].conn.conn_id
-        rep = await rig.inject("channel_stall", market=MARKET, channel="book", seconds=1.6)
+        # A probe is due after 1 s of quiet and checked once a second, so it can come 2 s in.
+        rep = await rig.inject("channel_stall", market=MARKET, channel="book", seconds=2.5)
         await asyncio.sleep(0.5)
     assert rep["ok"] and len(rep["dropped"]) >= 10
-    assert rep["end_ts_ms"] - rep["start_ts_ms"] >= 1500
+    assert rep["end_ts_ms"] - rep["start_ts_ms"] >= 2400
     assert all(set(d["markets"]) == {MARKET} for d in rep["dropped"])
     frames = rig.frames()
     # The channel went quiet, so it was probed, and the reply came through the stall.
