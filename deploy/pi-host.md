@@ -14,7 +14,16 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
 
 - **Power:** the official 27 W (5 V, 5 A) supply. On less, the Pi 5 limits its USB ports to 600 mA in total, and the T5 can exceed that under write load.
 - **Cooling:** the Active Cooler or a fan case.
-- **Network:** wired Ethernet at the home address (Novig's IP and companion checks already pass there).
+- **Network:** Wi-Fi at the home address (Novig's IP and companion checks already pass there). No cable is available where the Pi stands. On 2026-12-12 its Wi-Fi dropped for 6 h 45 min, until a reboot. So turn off power saving and let it retry without limit. **(Pi, root):**
+
+  ```bash
+  CON=$(nmcli -g GENERAL.CONNECTION device show wlan0) && sudo nmcli connection modify "$CON" 802-11-wireless.powersave 2 connection.autoconnect yes connection.autoconnect-retries 0 && sudo iw dev wlan0 set power_save off
+  ```
+- **Journal:** keep it across reboots. By default this OS keeps it in memory, and a reboot erases the evidence. **(Pi, root):**
+
+  ```bash
+  printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\n' | sudo install -D -m 644 /dev/stdin /etc/systemd/journald.conf.d/99-persistent.conf && sudo systemctl restart systemd-journald && sudo journalctl --flush
+  ```
 - **OS:** Raspberry Pi OS Lite (64-bit) on the SD card, with SSH enabled for a key, not a password. Update it, then set the timezone to UTC so logs line up with the archive's timestamps:
 
   ```bash
