@@ -1,5 +1,7 @@
 # Gate A1 run, December 2026: the checklist
 
+**This run is over, and it failed. Use `docs/gate-run-2026-12-20.md` for the rerun,** not the fallback dates below.
+
 The step-by-step for the gate run, one section per calendar reminder. What the run is and why: `docs/decisions/2026-10-17-a1-gate-plan.md`. The host's steps in general: `deploy/pi-host.md` section 10. This page is those two applied to the chosen dates.
 
 - **The run:** Sat 2026-12-12 and Sun 2026-12-13, with Mon 12-14 as the third day. The fallback, if this run fails and needs a fix: Sun 12-20 and Mon 12-21, with Tue 12-22 as the third day. Shift every time below by the same days and re-check the first tip-offs.
