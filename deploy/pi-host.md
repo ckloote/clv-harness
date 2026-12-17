@@ -19,6 +19,33 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   ```bash
   CON=$(nmcli -g GENERAL.CONNECTION device show wlan0) && sudo nmcli connection modify "$CON" 802-11-wireless.powersave 2 connection.autoconnect yes connection.autoconnect-retries 0 && sudo iw dev wlan0 set power_save off
   ```
+- **Wi-Fi watchdog:** `deploy/wifi-watchdog.sh` pings the router every minute. After 3 failed checks in a row it logs the Wi-Fi state and restarts the connection; after 6 it reloads the Wi-Fi driver, and again every 10 checks. It never reboots. It needs the checkout (section 4). Install it, and install it again after any change to the script. **(Pi, root):**
+
+  ```bash
+  sudo install -m 755 /home/recorder/clv-harness/deploy/wifi-watchdog.sh /usr/local/sbin/wifi-watchdog && sudo install -m 644 /home/recorder/clv-harness/deploy/wifi-watchdog.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable wifi-watchdog.service && sudo systemctl restart wifi-watchdog.service
+  ```
+
+  **Test both steps once**, away from any capture window that matters and never during a gate run: each one interrupts the recording. Be near the Pi, because if a step fails, only a power cycle brings the Pi back. First the driver reload. The SSH session may drop; reconnect after a minute:
+
+  ```bash
+  sudo systemd-run --unit=wifi-reload-test /usr/local/sbin/wifi-watchdog reload
+  ```
+
+  ```bash
+  sudo journalctl -u wifi-reload-test -n 20 --no-pager; lsmod | grep brcmfmac; sudo iw dev wlan0 get power_save
+  ```
+
+  It should show `Connection successfully activated`, no `rmmod` error, and `Power save: off`. Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 4 minutes:
+
+  ```bash
+  sudo systemd-run --unit=wifi-drop-test nmcli device disconnect wlan0
+  ```
+
+  ```bash
+  sudo journalctl -u wifi-watchdog -n 60 --no-pager
+  ```
+
+  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`.
 - **Journal:** keep it across reboots. By default this OS keeps it in memory, and a reboot erases the evidence. **(Pi, root):**
 
   ```bash

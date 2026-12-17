@@ -1,0 +1,23 @@
+# systemd *system* unit for the A1 host's Wi-Fi watchdog (deploy/wifi-watchdog.sh;
+# install steps in deploy/pi-host.md section 1).
+#
+# It runs as root, so it runs a root-owned copy: the `recorder` account owns the checkout and
+# must not be able to change what root runs. After a change to the script, install it again.
+
+[Unit]
+Description=CLV harness Wi-Fi watchdog
+After=NetworkManager.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/wifi-watchdog
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
