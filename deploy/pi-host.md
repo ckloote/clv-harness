@@ -28,14 +28,20 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   **Test both steps once**, away from any capture window that matters and never during a gate run: each one interrupts the recording. Be near the Pi, because if a step fails, only a power cycle brings the Pi back. First the driver reload. The SSH session may drop; reconnect after a minute:
 
   ```bash
-  sudo systemd-run --unit=wifi-reload-test /usr/local/sbin/wifi-watchdog reload
+  sudo systemd-run --remain-after-exit --unit=wifi-reload-test /usr/local/sbin/wifi-watchdog reload
   ```
 
   ```bash
-  sudo journalctl -u wifi-reload-test -n 20 --no-pager; lsmod | grep brcmfmac; sudo iw dev wlan0 get power_save
+  sudo journalctl -u wifi-reload-test -n 20 --no-pager; systemctl status wifi-reload-test --no-pager | grep 'Main PID'; lsmod | grep brcmfmac; sudo iw dev wlan0 get power_save
   ```
 
-  It should show `Connection successfully activated`, no `could not unload brcmfmac`, and `Power save: off`; `systemctl status wifi-reload-test` should show `status=0/SUCCESS`. Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 4 minutes:
+  It should show `Connection successfully activated`, no `could not unload brcmfmac`, `status=0/SUCCESS` and `Power save: off`. `--remain-after-exit` keeps the finished test's result to read; clear it afterwards, so the test can run again:
+
+  ```bash
+  sudo systemctl stop wifi-reload-test; sudo systemctl reset-failed wifi-reload-test 2>/dev/null; true
+  ```
+
+  Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 4 minutes:
 
   ```bash
   sudo systemd-run --unit=wifi-drop-test nmcli device disconnect wlan0
