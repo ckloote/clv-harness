@@ -126,3 +126,20 @@ def test_the_gate_drop_in_runs_the_pi_recorder_on_the_gate_config_with_its_relay
     assert gate["Unit.Wants"] == ["raw-recorder-relay.service"]
     assert "raw-recorder-relay.service" in words(prod, "Unit.After")
     assert (REPO / gate_cfg.split()[1].replace("/home/recorder/clv-harness/", "")).exists()
+
+
+def test_root_installs_nothing_from_the_recorders_checkout():
+    # The recorder account owns /home/recorder/clv-harness: a file root copies from there is one
+    # it could have changed (for a unit, to User=root). Root downloads from main on GitHub.
+    doc = (DEPLOY / "pi-host.md").read_text()
+    root_copies = [line for line in doc.splitlines()
+                   if re.search(r"sudo (cp|install)\b", line) and "/home/recorder/clv-harness" in line]
+    assert root_copies == []
+    installed = re.findall(r"\$B/([\w.-]+)", doc)
+    assert sorted(set(installed)) == sorted(
+        f for f in ("raw-recorder-pi.service", "raw-recorder-relay.service", "raw-recorder-paper.service",
+                    "raw-recorder-paper-relay.service", "raw-recorder-gate.conf",
+                    "wifi-watchdog.sh", "wifi-watchdog.service")
+    )
+    for name in installed:
+        assert (DEPLOY / name).is_file(), name

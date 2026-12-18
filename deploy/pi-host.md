@@ -19,6 +19,39 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   ```bash
   CON=$(nmcli -g GENERAL.CONNECTION device show wlan0) && sudo nmcli connection modify "$CON" 802-11-wireless.powersave 2 connection.autoconnect yes connection.autoconnect-retries 0 && sudo iw dev wlan0 set power_save off
   ```
+- **Wi-Fi watchdog:** `deploy/wifi-watchdog.sh` pings the router every minute. After 3 failed checks in a row it logs the Wi-Fi state and restarts the connection; after 6 it reloads the Wi-Fi driver, and again every 10 checks. It never reboots. It runs as root, so root downloads it from `main` on GitHub: the `recorder` account owns the checkout and must not be able to change what root runs. Install it, and install it again after any change to the script. **(Pi, root):**
+
+  ```bash
+  B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /usr/local/sbin/wifi-watchdog $B/wifi-watchdog.sh && sudo chmod 755 /usr/local/sbin/wifi-watchdog && sudo curl -fsSL -o /etc/systemd/system/wifi-watchdog.service $B/wifi-watchdog.service && sudo systemctl daemon-reload && sudo systemctl enable wifi-watchdog.service && sudo systemctl restart wifi-watchdog.service
+  ```
+
+  **Test both steps once**, away from any capture window that matters and never during a gate run: each one interrupts the recording. Be near the Pi, because if a step fails, only a power cycle brings the Pi back. First the driver reload. The SSH session may drop; reconnect after a minute:
+
+  ```bash
+  sudo systemd-run --remain-after-exit --unit=wifi-reload-test /usr/local/sbin/wifi-watchdog reload
+  ```
+
+  ```bash
+  sudo journalctl -u wifi-reload-test -n 20 --no-pager; systemctl status wifi-reload-test --no-pager | grep 'Main PID'; lsmod | grep brcmfmac; sudo iw dev wlan0 get power_save
+  ```
+
+  It should show `Connection successfully activated`, no `could not unload brcmfmac`, `status=0/SUCCESS` and `Power save: off`. `--remain-after-exit` keeps the finished test's result to read; clear it afterwards, so the test can run again:
+
+  ```bash
+  sudo systemctl stop wifi-reload-test; sudo systemctl reset-failed wifi-reload-test 2>/dev/null; true
+  ```
+
+  Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 4 minutes:
+
+  ```bash
+  sudo systemd-run --unit=wifi-drop-test nmcli device disconnect wlan0
+  ```
+
+  ```bash
+  sudo journalctl -u wifi-watchdog -n 60 --no-pager
+  ```
+
+  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`.
 - **Journal:** keep it across reboots. By default this OS keeps it in memory, and a reboot erases the evidence. **(Pi, root):**
 
   ```bash
@@ -183,14 +216,14 @@ rm -rf /tmp/key-check /tmp/key-check.toml
 
 ## 6. The units
 
-**(Pi, root):**
+Root installs every unit from `main` on GitHub, never from the Pi's checkout: the `recorder` account owns the checkout and must not be able to change what root runs. A unit changes on the Pi only when it is installed again. **(Pi, root):**
 
 ```bash
-sudo cp /home/recorder/clv-harness/deploy/raw-recorder-pi.service /etc/systemd/system/raw-recorder.service
+B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder.service $B/raw-recorder-pi.service
 ```
 
 ```bash
-sudo cp /home/recorder/clv-harness/deploy/raw-recorder-relay.service /etc/systemd/system/
+B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-relay.service $B/raw-recorder-relay.service
 ```
 
 ```bash
@@ -362,7 +395,7 @@ It needs sections 1–7, including the Paper archive directory from section 4. T
 3. **Start in the morning, US Eastern, on a day with NBA games.** The 2026–27 regular season starts on 2026-10-20. Each event's window opens 25 hours before its start, so tonight's games are subscribed from the first minute, and their windows close 4 hours after tip-off, inside the run. Write down the start time in UTC; it is the gate's `--from`. **(Pi, root):**
 
    ```bash
-   sudo cp /home/recorder/clv-harness/deploy/raw-recorder-paper.service /home/recorder/clv-harness/deploy/raw-recorder-paper-relay.service /etc/systemd/system/
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-paper.service $B/raw-recorder-paper.service && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-paper-relay.service $B/raw-recorder-paper-relay.service
    ```
 
    ```bash
@@ -458,11 +491,11 @@ Gate A1 runs on Production after the storage pilot and its record. `docs/decisio
 1. **Switch the recorder to the gate configuration**, away from any dense window. `config.gate.toml` is `config.toml` with the fault harness on and the stream through the relay. **(Pi, root):**
 
    ```bash
-   sudo install -D -m 644 /home/recorder/clv-harness/deploy/raw-recorder-gate.conf /etc/systemd/system/raw-recorder.service.d/gate.conf
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo mkdir -p /etc/systemd/system/raw-recorder.service.d && sudo curl -fsSL -o /etc/systemd/system/raw-recorder.service.d/gate.conf $B/raw-recorder-gate.conf
    ```
 
    ```bash
-   sudo cp /home/recorder/clv-harness/deploy/raw-recorder-relay.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart raw-recorder.service
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-relay.service $B/raw-recorder-relay.service && sudo systemctl daemon-reload && sudo systemctl restart raw-recorder.service
    ```
 
    The drop-in pulls in the relay. Check that both units are active, then write down the time in UTC. It is `T0`, the gate's `--from`.
