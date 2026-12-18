@@ -19,10 +19,14 @@ FAKES = {
     "ping": 'for a; do :; done\nc=$(cut -c $(($(cat "$FAKE/round") + 1)) "$FAKE/up")\n'
             f'case $c$a in r{ROUTER}|o{OUTSIDE}) exit 0 ;; esac\nexit 1\n',
     "nmcli": LOG + 'case "$*" in\n'
-             '*CON-UUID*) [ -e "$FAKE/no-route" ] || echo uuid-active ;;\n'
+             # A hung NetworkManager that ignores SIGTERM, when asked which profile is in use.
+             '*CON-UUID*) [ -e "$FAKE/nmcli-hangs" ] && { trap "" TERM; exec /bin/sleep 600; }\n'
+             '            [ -e "$FAKE/no-route" ] || echo uuid-active ;;\n'
              '"-g UUID,TYPE connection show") printf "uuid-lo:loopback\\nuuid-saved:802-11-wireless\\n" ;;\n'
              'esac\n',
-    **{c: LOG for c in ("iw", "rfkill", "dmesg", "rmmod", "modprobe", "reboot", "shutdown", "systemctl")},
+    # A busy module: rmmod fails.
+    "rmmod": LOG + '[ -e "$FAKE/busy" ] && [ "$1" = brcmfmac ] && exit 1\nexit 0\n',
+    **{c: LOG for c in ("iw", "rfkill", "dmesg", "modprobe", "reboot", "shutdown", "systemctl")},
 }
 
 
@@ -34,12 +38,13 @@ def watchdog(tmp_path):
         (fake / name).write_text("#!/bin/sh\n" + body)
         (fake / name).chmod(0o755)
 
-    def run(up="", *args, route=True):
+    def run(up="", *args, route=True, busy=False, hangs=False):
         (tmp_path / "round").write_text("0\n")
         (tmp_path / "up").write_text(up + "\n")
         (tmp_path / "calls").write_text("")
-        if not route:
-            (tmp_path / "no-route").touch()
+        for flag, name in ((not route, "no-route"), (busy, "busy"), (hangs, "nmcli-hangs")):
+            if flag:
+                (tmp_path / name).touch()
         env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE=str(tmp_path), ROUNDS=str(len(up)))
         p = subprocess.run(["/bin/sh", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
         calls = (tmp_path / "calls").read_text().splitlines()
@@ -98,13 +103,29 @@ def test_each_step_can_be_run_by_hand(watchdog):
     assert len(restarts(calls)) == 1 and not reloads(calls)
     _, calls = watchdog("", "reload")
     assert len(restarts(calls)) == 1 and len(reloads(calls)) == 1
+    assert watchdog("", "reload")[0].returncode == 0
     p, calls = watchdog("", "nonsense")
     assert p.returncode == 2 and not calls
 
 
-def test_root_runs_an_installed_copy_not_the_recorders_checkout():
+def test_a_driver_that_will_not_unload_still_reconnects_but_reports_failure(watchdog):
+    p, calls = watchdog("", "reload", busy=True)
+    assert len(restarts(calls)) == 1 and "could not unload brcmfmac" in p.stdout
+    assert p.returncode == 1
+
+
+def test_a_command_that_ignores_sigterm_is_killed(watchdog):
+    # The profile lookup hangs; it is killed 5 s after its 10 s limit, and the restart goes ahead
+    # with the saved profile instead of waiting forever.
+    p, calls = watchdog("", "restart", hangs=True)
+    assert restarts(calls) == ["nmcli --wait 45 connection up uuid uuid-saved ifname wlan0"]
+
+
+def test_root_runs_a_copy_from_github_not_the_recorders_checkout():
     unit = (DEPLOY / "wifi-watchdog.service").read_text()
     assert "\nExecStart=/usr/local/sbin/wifi-watchdog\n" in unit and "\nRestart=always\n" in unit
     assert "ProtectKernelModules" not in unit                  # it reloads the driver
     runbook = (DEPLOY / "pi-host.md").read_text()
-    assert "deploy/wifi-watchdog.sh /usr/local/sbin/wifi-watchdog" in runbook
+    install = next(line for line in runbook.splitlines() if "/usr/local/sbin/wifi-watchdog $B" in line)
+    assert "raw.githubusercontent.com/ckloote/clv-harness/main/deploy" in install
+    assert "/home/recorder" not in install

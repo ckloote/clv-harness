@@ -13,7 +13,8 @@
 #   wifi-watchdog restart    restart the connection once, now
 #   wifi-watchdog reload     reload the driver once, now
 #
-# Each command has a time limit: a hung NetworkManager must not hang the watchdog.
+# Each command has a time limit, then a SIGKILL 5 s later for one that ignores SIGTERM: a hung
+# NetworkManager must not hang the watchdog.
 set -u
 
 IFACE=${WIFI_WATCHDOG_IFACE:-wlan0}
@@ -24,40 +25,42 @@ RELOAD_AT=6
 RELOAD_EVERY=10
 CON=
 
-answers() { timeout 15 ping -n -q -c 3 -W 2 -I "$IFACE" "$1" >/dev/null 2>&1; }
+limit() { timeout -k 5 "$@"; }
+
+answers() { limit 15 ping -n -q -c 3 -W 2 -I "$IFACE" "$1" >/dev/null 2>&1; }
 
 network_up() {
-    router=$(timeout 10 ip -4 route show default dev "$IFACE" 2>/dev/null | awk '$2 == "via" {print $3; exit}')
+    router=$(limit 10 ip -4 route show default dev "$IFACE" 2>/dev/null | awk '$2 == "via" {print $3; exit}')
     [ -n "$router" ] || return 1
     answers "$router" || answers "$OUTSIDE"
 }
 
 # The profile in use, by UUID. A dropped device no longer names it, so keep the last one seen.
 remember_connection() {
-    uuid=$(timeout 10 nmcli -g GENERAL.CON-UUID device show "$IFACE" 2>/dev/null)
+    uuid=$(limit 10 nmcli -g GENERAL.CON-UUID device show "$IFACE" 2>/dev/null)
     case $uuid in ''|--) ;; *) CON=$uuid ;; esac
 }
 
-show() { echo "+ $*"; timeout 10 "$@" 2>&1 || echo "(exit $?)"; }
+show() { echo "+ $*"; limit 10 "$@" 2>&1 || echo "(exit $?)"; }
 
 log_state() {
     show nmcli -f GENERAL.STATE,GENERAL.REASON,IP4.ADDRESS,IP4.GATEWAY device show "$IFACE"
     show iw dev "$IFACE" link
     show rfkill list
     echo "+ dmesg (Wi-Fi lines)"
-    timeout 10 dmesg 2>&1 | grep -iE "brcm|cfg80211|$IFACE|mmc1" | tail -n 20
+    limit 10 dmesg 2>&1 | grep -iE "brcm|cfg80211|$IFACE|mmc1" | tail -n 20
 }
 
 restart_connection() {
     remember_connection
     # Started while the Wi-Fi was already down: take the first Wi-Fi profile.
-    [ -n "$CON" ] || CON=$(timeout 10 nmcli -g UUID,TYPE connection show | awk -F: '$2 == "802-11-wireless" {print $1; exit}')
+    [ -n "$CON" ] || CON=$(limit 10 nmcli -g UUID,TYPE connection show | awk -F: '$2 == "802-11-wireless" {print $1; exit}')
     if [ -z "$CON" ]; then
         echo "no Wi-Fi profile found"
         return 1
     fi
     echo "restarting the connection $CON"
-    timeout 60 nmcli --wait 45 connection up uuid "$CON" ifname "$IFACE" 2>&1
+    limit 60 nmcli --wait 45 connection up uuid "$CON" ifname "$IFACE" 2>&1
 }
 
 reload_driver() {
@@ -65,12 +68,16 @@ reload_driver() {
     echo "reloading the Wi-Fi driver"
     # rmmod, not modprobe -r: that would also unload cfg80211, which holds the Wi-Fi country.
     # The vendor modules depend on brcmfmac, so they go first; a kernel has some or none of them.
-    for m in brcmfmac_cyw brcmfmac_wcc brcmfmac_bca; do timeout 30 rmmod "$m" 2>/dev/null; done
-    timeout 30 rmmod brcmfmac 2>&1
+    # Reconnect whatever happens, but report a reload that did not happen: if brcmfmac stays
+    # loaded, modprobe succeeds without reloading it.
+    reloaded=0
+    for m in brcmfmac_cyw brcmfmac_wcc brcmfmac_bca; do limit 30 rmmod "$m" 2>/dev/null; done
+    limit 30 rmmod brcmfmac 2>&1 || { echo "could not unload brcmfmac"; reloaded=1; }
     sleep 2
-    timeout 30 modprobe brcmfmac 2>&1
+    limit 30 modprobe brcmfmac 2>&1 || { echo "could not load brcmfmac"; reloaded=1; }
     sleep 10
-    restart_connection
+    restart_connection || return
+    return "$reloaded"
 }
 
 case ${1:-run} in
