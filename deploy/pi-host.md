@@ -210,14 +210,14 @@ rm -rf /tmp/key-check /tmp/key-check.toml
 
 ## 6. The units
 
-**(Pi, root):**
+Root installs every unit from `main` on GitHub, never from the Pi's checkout: the `recorder` account owns the checkout and must not be able to change what root runs. A unit changes on the Pi only when it is installed again. **(Pi, root):**
 
 ```bash
-sudo cp /home/recorder/clv-harness/deploy/raw-recorder-pi.service /etc/systemd/system/raw-recorder.service
+B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder.service $B/raw-recorder-pi.service
 ```
 
 ```bash
-sudo cp /home/recorder/clv-harness/deploy/raw-recorder-relay.service /etc/systemd/system/
+B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-relay.service $B/raw-recorder-relay.service
 ```
 
 ```bash
@@ -389,7 +389,7 @@ It needs sections 1–7, including the Paper archive directory from section 4. T
 3. **Start in the morning, US Eastern, on a day with NBA games.** The 2026–27 regular season starts on 2026-10-20. Each event's window opens 25 hours before its start, so tonight's games are subscribed from the first minute, and their windows close 4 hours after tip-off, inside the run. Write down the start time in UTC; it is the gate's `--from`. **(Pi, root):**
 
    ```bash
-   sudo cp /home/recorder/clv-harness/deploy/raw-recorder-paper.service /home/recorder/clv-harness/deploy/raw-recorder-paper-relay.service /etc/systemd/system/
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-paper.service $B/raw-recorder-paper.service && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-paper-relay.service $B/raw-recorder-paper-relay.service
    ```
 
    ```bash
@@ -485,11 +485,11 @@ Gate A1 runs on Production after the storage pilot and its record. `docs/decisio
 1. **Switch the recorder to the gate configuration**, away from any dense window. `config.gate.toml` is `config.toml` with the fault harness on and the stream through the relay. **(Pi, root):**
 
    ```bash
-   sudo install -D -m 644 /home/recorder/clv-harness/deploy/raw-recorder-gate.conf /etc/systemd/system/raw-recorder.service.d/gate.conf
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo mkdir -p /etc/systemd/system/raw-recorder.service.d && sudo curl -fsSL -o /etc/systemd/system/raw-recorder.service.d/gate.conf $B/raw-recorder-gate.conf
    ```
 
    ```bash
-   sudo cp /home/recorder/clv-harness/deploy/raw-recorder-relay.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart raw-recorder.service
+   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /etc/systemd/system/raw-recorder-relay.service $B/raw-recorder-relay.service && sudo systemctl daemon-reload && sudo systemctl restart raw-recorder.service
    ```
 
    The drop-in pulls in the relay. Check that both units are active, then write down the time in UTC. It is `T0`, the gate's `--from`.
