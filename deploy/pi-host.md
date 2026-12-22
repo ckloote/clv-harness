@@ -51,7 +51,7 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   sudo journalctl -u wifi-watchdog -n 60 --no-pager
   ```
 
-  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`. `data is arriving: leaving the Wi-Fi alone` means that pings failed but the recording did not.
+  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`. `data is arriving: leaving the Wi-Fi alone` means that pings failed but some connection to port 443 had just received data. That may not be the recorder's, so check the recorder separately before ruling out a gap.
 - **Journal:** keep it across reboots. By default this OS keeps it in memory, and a reboot erases the evidence. **(Pi, root):**
 
   ```bash
