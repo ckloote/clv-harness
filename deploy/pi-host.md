@@ -19,7 +19,7 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   ```bash
   CON=$(nmcli -g GENERAL.CONNECTION device show wlan0) && sudo nmcli connection modify "$CON" 802-11-wireless.powersave 2 connection.autoconnect yes connection.autoconnect-retries 0 && sudo iw dev wlan0 set power_save off
   ```
-- **Wi-Fi watchdog:** `deploy/wifi-watchdog.sh` pings the router every minute. After 3 failed checks in a row it logs the Wi-Fi state and restarts the connection; after 6 it reloads the Wi-Fi driver, and again every 10 checks. It never reboots. It runs as root, so root downloads it from `main` on GitHub: the `recorder` account owns the checkout and must not be able to change what root runs. Install it, and install it again after any change to the script. **(Pi, root):**
+- **Wi-Fi watchdog:** `deploy/wifi-watchdog.sh` pings the router every minute. A check fails only if nothing answers and no connection to port 443 has received data in the last 30 seconds, so it never restarts the Wi-Fi under a recorder that is still receiving. After 3 failed checks in a row it logs the Wi-Fi state and restarts the connection; after 6 it reloads the Wi-Fi driver, and again every 10 checks. It never reboots. It runs as root, so root downloads it from `main` on GitHub: the `recorder` account owns the checkout and must not be able to change what root runs. Install it, and install it again after any change to the script. **(Pi, root):**
 
   ```bash
   B=https://raw.githubusercontent.com/ckloote/clv-harness/main/deploy && sudo curl -fsSL -o /usr/local/sbin/wifi-watchdog $B/wifi-watchdog.sh && sudo chmod 755 /usr/local/sbin/wifi-watchdog && sudo curl -fsSL -o /etc/systemd/system/wifi-watchdog.service $B/wifi-watchdog.service && sudo systemctl daemon-reload && sudo systemctl enable wifi-watchdog.service && sudo systemctl restart wifi-watchdog.service
@@ -41,7 +41,7 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   sudo systemctl stop wifi-reload-test; sudo systemctl reset-failed wifi-reload-test 2>/dev/null; true
   ```
 
-  Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 4 minutes:
+  Then drop the Wi-Fi and let the watchdog find it. This ends the SSH session, and the Pi should answer again in about 5 minutes:
 
   ```bash
   sudo systemd-run --unit=wifi-drop-test nmcli device disconnect wlan0
@@ -51,7 +51,7 @@ Commands marked **(Pi, root)** run as the Pi's administrator with `sudo`. Comman
   sudo journalctl -u wifi-watchdog -n 60 --no-pager
   ```
 
-  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`.
+  It should show three failed checks, the state, `restarting the connection`, and `network back`. On a normal day the log holds only `watching wlan0`. `data is arriving: leaving the Wi-Fi alone` means that pings failed but some connection to port 443 had just received data. That may not be the recorder's, so check the recorder separately before ruling out a gap.
 - **Journal:** keep it across reboots. By default this OS keeps it in memory, and a reboot erases the evidence. **(Pi, root):**
 
   ```bash
