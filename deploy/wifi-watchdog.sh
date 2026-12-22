@@ -3,11 +3,14 @@
 # On 2026-12-12 it stayed down for 6 h 45 min, until a reboot.
 #
 # Every minute it pings the router, and an outside address only if the router does not answer.
-# If neither answers:
+# If neither answers, it looks for data: an open connection to a server's port 443 that received
+# something in the last 30 s means the network is up, so it leaves the Wi-Fi alone and says so
+# once. (On 2026-12-21 pings failed for two minutes while the recorder was still receiving, and
+# a restart cut the recording.) A check fails only when there is no answer and no data:
 #   3 failed checks in a row:  log the Wi-Fi state, restart the connection;
 #   6:                         log it again, reload the Wi-Fi driver;
 #   every 10 more:             reload the driver again.
-# It never reboots. It logs nothing while the network is up.
+# It never reboots. It logs nothing while the pings are answered.
 #
 #   wifi-watchdog            run (as root, by wifi-watchdog.service)
 #   wifi-watchdog restart    restart the connection once, now
@@ -23,16 +26,29 @@ INTERVAL=60
 RESTART_AT=3
 RELOAD_AT=6
 RELOAD_EVERY=10
+RECENT_MS=30000
 CON=
 
 limit() { timeout -k 5 "$@"; }
 
 answers() { limit 15 ping -n -q -c 3 -W 2 -I "$IFACE" "$1" >/dev/null 2>&1; }
 
-network_up() {
+pings_answered() {
     router=$(limit 10 ip -4 route show default dev "$IFACE" 2>/dev/null | awk '$2 == "via" {print $3; exit}')
     [ -n "$router" ] || return 1
     answers "$router" || answers "$OUTSIDE"
+}
+
+# ss leaves lastrcv out when it is 0 ms, so a connection that has received data and has no
+# lastrcv is receiving right now.
+data_arriving() {
+    limit 10 ss -HOtin state established '( dport = :443 )' 2>/dev/null | awk -v recent="$RECENT_MS" '
+        /bytes_received:/ {
+            ms = 0
+            if (match($0, /lastrcv:[0-9]+/)) ms = substr($0, RSTART + 8, RLENGTH - 8) + 0
+            if (ms < recent) found = 1
+        }
+        END { exit !found }'
 }
 
 # The profile in use, by UUID. A dropped device no longer names it, so keep the last one seen.
@@ -89,8 +105,21 @@ esac
 
 echo "watching $IFACE"
 fails=0
+unanswered=0
 while :; do
-    if network_up; then
+    if pings_answered; then
+        [ "$unanswered" -eq 0 ] || echo "pings answered again"
+        unanswered=0
+        up=1
+    elif data_arriving; then
+        [ "$unanswered" -eq 1 ] || echo "no answer from the router or $OUTSIDE, but data is arriving: leaving the Wi-Fi alone"
+        unanswered=1
+        up=1
+    else
+        unanswered=0
+        up=0
+    fi
+    if [ "$up" -eq 1 ]; then
         if [ "$fails" -gt 0 ]; then
             echo "network back after $fails failed checks, $(( $(date +%s) - since )) s after the first"
         fi
@@ -99,7 +128,7 @@ while :; do
     else
         [ "$fails" -gt 0 ] || since=$(date +%s)
         fails=$((fails + 1))
-        echo "no answer from the router or $OUTSIDE (failed check $fails)"
+        echo "no answer from the router or $OUTSIDE, and no data (failed check $fails)"
         if [ "$fails" -eq "$RESTART_AT" ]; then
             log_state
             restart_connection

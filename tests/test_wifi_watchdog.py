@@ -15,6 +15,15 @@ FAKES = {
     "sleep": '[ "$1" = 60 ] || exit 0\nn=$(($(cat "$FAKE/round") + 1)); echo $n > "$FAKE/round"\n'
              '[ $n -lt "$ROUNDS" ] || kill $PPID\n',
     "ip": f'[ -e "$FAKE/no-route" ] || echo "default via {ROUTER} proto dhcp src 192.0.2.9 metric 600"\n',
+    # `data` lists, per round, whether a connection is receiving: y(es), z (0 ms ago: ss leaves
+    # lastrcv out), s(tale: 30 s ago) or - (no connection).
+    "ss": 'c=$(cut -c $(($(cat "$FAKE/round") + 1)) "$FAKE/data")\n'
+          'old="0 0 192.0.2.9:5 198.51.100.7:443 cubic bytes_received:900 lastsnd:9 lastrcv:900000 lastack:9"\n'
+          'case $c in\n'
+          'y) echo "$old"; echo "0 0 192.0.2.9:6 198.51.100.7:443 cubic bytes_received:900 lastsnd:40000 lastrcv:29999" ;;\n'
+          'z) echo "0 0 192.0.2.9:6 198.51.100.7:443 cubic bytes_received:900 lastsnd:40000 lastack:9" ;;\n'
+          's) echo "$old"; echo "0 0 192.0.2.9:6 198.51.100.7:443 cubic bytes_received:900 lastsnd:1 lastrcv:30000" ;;\n'
+          'esac\n',
     # `up` lists, per round, who answers: r(outer), o(utside) or - (nobody).
     "ping": 'for a; do :; done\nc=$(cut -c $(($(cat "$FAKE/round") + 1)) "$FAKE/up")\n'
             f'case $c$a in r{ROUTER}|o{OUTSIDE}) exit 0 ;; esac\nexit 1\n',
@@ -38,9 +47,10 @@ def watchdog(tmp_path):
         (fake / name).write_text("#!/bin/sh\n" + body)
         (fake / name).chmod(0o755)
 
-    def run(up="", *args, route=True, busy=False, hangs=False):
+    def run(up="", *args, data="", route=True, busy=False, hangs=False):
         (tmp_path / "round").write_text("0\n")
         (tmp_path / "up").write_text(up + "\n")
+        (tmp_path / "data").write_text(data.ljust(len(up), "-") + "\n")
         (tmp_path / "calls").write_text("")
         for flag, name in ((not route, "no-route"), (busy, "busy"), (hangs, "nmcli-hangs")):
             if flag:
@@ -71,6 +81,31 @@ def test_a_healthy_network_is_left_alone_and_logs_nothing(watchdog):
 def test_a_router_that_ignores_pings_is_not_an_outage(watchdog):
     p, calls = watchdog("oooooooo")
     assert p.stdout == "watching wlan0\n" and not restarts(calls)
+
+
+@pytest.mark.parametrize("data", ["yyyyyyyy", "zzzzzzzz"])
+@pytest.mark.parametrize("route", [True, False])
+def test_unanswered_pings_never_restart_a_wifi_that_still_brings_data(watchdog, data, route):
+    # 2026-12-21: pings failed for over two minutes, but the book data never stopped.
+    p, calls = watchdog("-" * 8, data=data, route=route)
+    assert not restarts(calls) and not reloads(calls) and "failed check" not in p.stdout
+    assert p.stdout.count("data is arriving: leaving the Wi-Fi alone") == 1      # once, not every minute
+
+
+def test_the_log_says_when_pings_are_answered_again(watchdog):
+    p, _ = watchdog("--rr", data="yy--")
+    assert p.stdout.count("pings answered again") == 1
+
+
+def test_data_starts_the_count_again(watchdog):
+    p, calls = watchdog("-----", data="--y--")
+    assert not restarts(calls) and "network back after 2 failed checks" in p.stdout
+
+
+def test_a_connection_that_stopped_receiving_does_not_hide_an_outage(watchdog):
+    # In an outage the recorder's sockets stay open for a while; only their data stops.
+    p, calls = watchdog("----", data="ysss")
+    assert len(restarts(calls)) == 1 and "failed check 3" in p.stdout
 
 
 def test_two_failed_checks_do_nothing_and_the_count_starts_again(watchdog):
