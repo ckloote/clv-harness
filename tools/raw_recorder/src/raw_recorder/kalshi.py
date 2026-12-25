@@ -7,12 +7,31 @@ request names its subject in the REST envelope (DESIGN.md §7.1).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 
 from .rest import RestRecorder
 
 
 def subject(ticker: str) -> str:
     return f"kalshi:market:{ticker}"
+
+
+def timed_plays(body: str | bytes) -> Iterator[tuple[int | None, dict]]:
+    """Period and event for each play with a wall clock in a game_stats response."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return
+    pbp = data.get("pbp") if isinstance(data, dict) else None
+    periods = pbp.get("periods") if isinstance(pbp, dict) else None
+    if not isinstance(periods, list):
+        return
+    for period in periods:
+        events = period.get("events") if isinstance(period, dict) else None
+        if isinstance(events, list):
+            for event in events:
+                if isinstance(event, dict) and event.get("wall_clock"):
+                    yield period.get("period_number"), event
 
 
 async def poll_orderbooks(rest: RestRecorder, base: str, tickers: tuple[str, ...]) -> None:

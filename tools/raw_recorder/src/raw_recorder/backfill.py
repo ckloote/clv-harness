@@ -54,6 +54,7 @@ from pathlib import Path
 
 from . import redact
 from .archive import SEALED_SUFFIX, iter_file
+from .kalshi import timed_plays
 from .rest import RestRecorder, Signer, build_query
 
 SOURCES = {"mlb": "mlb_hist", "kalshi": "kalshi_hist", "novig": "novig_hist", "kalshi_nba": "kalshi_nba_hist"}
@@ -83,8 +84,7 @@ def game_stats_summary(body: str) -> dict:
     """What a Kalshi play-by-play holds: its plays, and whether its earliest one is the opening
     tip. A feed cut short has plays but no tip; a game without a feed has neither. Only
     TxODDS times count: Kalshi's other supplier, Stats Perform, stamps plays in late batches."""
-    periods = (_status(body).get("pbp") or {}).get("periods") or []
-    plays = [(p.get("period_number"), e) for p in periods for e in p.get("events") or [] if e.get("wall_clock")]
+    plays = list(timed_plays(body))
     period, first = min(plays, key=lambda play: play[1]["wall_clock"], default=(None, {}))
     tip = (period == 1 and first.get("event_type") == "opentip" and first.get("clock") == "12:00"
            and str(first.get("play_id")).startswith("txodds:"))

@@ -13,6 +13,7 @@ from raw_recorder import nba_live
 from raw_recorder.archive import iter_archive
 from raw_recorder.config import DEFAULT_CONFIG, load_config
 from raw_recorder.replay import rest_exchanges
+from raw_recorder.rest import RestResult
 from raw_recorder.runtime import Recorder
 from test_recorder_runtime import config, fake_vendors, run_for
 
@@ -50,6 +51,10 @@ def due(g, t_ms):
     return [x.milestone for x in g.due(t_ms)]
 
 
+def observe(g, t_ms, **by_id):
+    return g.observe(g.due(t_ms), body(**by_id), t_ms)
+
+
 def test_only_nba_games_of_the_series_are_listed():
     g = live(milestone("a", START), milestone("college", START, league="NCAAMB"),
              milestone("other", START, series="KXNBASERIES"))
@@ -70,44 +75,80 @@ def test_a_game_is_polled_densely_through_its_start_then_slowly_until_closed():
     g = live(milestone("a", START))
     assert due(g, START - 1200 * S - 1) == [] and due(g, START - 1200 * S) == ["a"]
     t = START + 640 * S                                 # the tip comes after the listed start
-    assert g.observe(body(a=details("inprogress", 1, "12:00")), t) == [] and due(g, t + 10 * S) == ["a"]
-    (what, game, _), = g.observe(body(a=details("inprogress", 1, "11:52")), t + 10 * S)
+    assert observe(g, t, a=details("inprogress", 1, "12:00")) == [] and due(g, t + 10 * S) == ["a"]
+    (what, game, _), = observe(g, t + 10 * S, a=details("inprogress", 1, "11:52"))
     assert what == "running" and game.running_ms == t + 10 * S
-    assert g.observe(body(a=details("inprogress", 1, "11:40")), t + 20 * S) == []      # announced once
+    assert observe(g, t + 20 * S, a=details("inprogress", 1, "11:40")) == []      # announced once
     assert due(g, t + 30 * S) == ["a"]                  # still dense for after_start_s
     end = t + 310 * S
-    g.observe(body(a=details("inprogress", 1, "7:00")), end - S)
+    observe(g, end - S, a=details("inprogress", 1, "7:00"))
     assert due(g, end) == [] and due(g, end + 299 * S) == ["a"]
-    assert [n[0] for n in g.observe(body(a=details("closed", 4, "0:00")), end + 299 * S)] == ["closed"]
+    assert [n[0] for n in observe(g, end + 299 * S, a=details("closed", 4, "0:00"))] == ["closed"]
     assert due(g, end + 9000 * S) == []
 
 
 def test_a_game_that_never_starts_slows_down_and_is_given_up():
     g = live(milestone("a", START))
     t = START + 14400 * S
-    g.observe(body(a=details()), t - S)
+    observe(g, t - S, a=details())
     assert due(g, t) == [] and due(g, t + 299 * S) == ["a"] and due(g, START + 86400 * S) == []
 
 
 def test_a_moved_start_is_a_new_schedule_and_an_unchanged_one_keeps_what_was_seen():
     g = live(milestone("a", START))
-    g.observe(body(a=details("inprogress", 1, "3:00")), START)
+    observe(g, START, a=details("inprogress", 1, "3:00"))
     assert g.update([milestone("a", START)]) == [] and g.games["a"].running_ms == START
     later = START + 48 * 3600 * S
     assert [x.start_ms for x in g.update([milestone("a", later)])] == [later]
     assert g.games["a"].running_ms is None and due(g, START + 60 * S) == [] and due(g, later) == ["a"]
 
 
+@pytest.mark.parametrize("stale", [details("inprogress", 1, "11:52"), details("closed", 4, "0:00")])
+async def test_a_listing_can_move_one_game_while_a_batch_is_in_flight(stale):
+    g = live(milestone("a", START), milestone("b", START))
+    later = START + 3600 * S
+
+    class Rest:
+        async def request(self, *args, **kwargs):
+            g.update([milestone("a", later)])
+            return RestResult("id", 200, {}, body(a=stale, b=details("inprogress", 1, "11:59")), None)
+
+    (batch, response), = await nba_live.poll_status(Rest(), "", g.due(START))
+    news = g.observe(batch, response, START + S)
+    assert [(what, game.milestone) for what, game, _ in news] == [("running", "b")]
+    moved = g.games["a"]
+    assert moved.polled_ms is moved.running_ms is moved.closed_ms is None
+    assert "a" in due(g, later) and not g.plays_due(later)
+
+
 def test_the_play_by_play_is_due_at_the_close_and_once_more_when_settled():
     g = live(milestone("a", START))
     end, settled = START + 9000 * S, START + 43200 * S
     assert g.plays_due(end) == []
-    g.observe(body(a=details("closed", 4, "0:00")), end)
+    observe(g, end, a=details("closed", 4, "0:00"))
     assert [x.milestone for x in g.plays_due(end)] == ["a"]
-    g.games["a"].plays_ms = end + S
+    g.games["a"].record_plays(True, end + S)
     assert g.plays_due(settled - 1) == [] and [x.milestone for x in g.plays_due(settled)] == ["a"]
-    g.games["a"].plays_ms = settled
+    g.games["a"].record_plays(True, settled)
     assert g.plays_due(settled + 9000 * S) == []
+
+
+def test_empty_corrections_back_off_until_plays_arrive():
+    g = live(milestone("a", START))
+    observe(g, START, a=details("closed", 4, "0:00"))
+    game = g.games["a"]
+    game.record_plays(False, START)
+    game.record_plays(True, START + 30 * S)
+    t = START + CFG["settle_s"] * S
+    for delay in (30, 60, 120, 300, 900, 3600, 3600):
+        assert g.plays_due(t) == [game]
+        game.record_plays(False, t)
+        assert game.plays_ms == START + 30 * S
+        t += delay * S
+        assert not g.plays_due(t - 1)
+    assert g.plays_due(t) == [game]
+    game.record_plays(True, t)
+    assert not g.plays_due(t + 7200 * S)
 
 
 def test_old_games_are_forgotten():
@@ -162,26 +203,34 @@ class Kalshi:
 
     async def plays(self, request):
         self.hits[request.match_info["m"]] += 1
-        return web.Response(status=503) if self.hits["done"] == 1 else web.json_response({"pbp": {"periods": []}})
+        if self.hits["done"] == 1:
+            return web.Response(status=503)
+        if self.hits["done"] == 2:
+            return web.json_response({"pbp": {"periods": []}})
+        return web.json_response({"pbp": {"periods": [{"events": [{"wall_clock": 100}]}]}})
 
 
 async def test_the_recorder_archives_the_start_and_the_play_by_play(tmp_path, monkeypatch):
     monkeypatch.setattr(Recorder, "NBA_CHECK_S", 0.2)
+    monkeypatch.setattr(nba_live, "PLAYS_RETRY_S", (0.1,))
     k = Kalshi()
     srv = TestServer(k.app)
     await srv.start_server()
     try:
         cfg = dataclasses.replace(config(tmp_path, str(srv.make_url("")).rstrip("/")),
-                                  nba_live={**CFG, "poll_interval_s": 0.1})
+                                  nba_live={**CFG, "poll_interval_s": 0.1, "settle_s": 8000})
         await run_for(cfg, [], 1.5)
     finally:
         await srv.close()
     assert k.hits["events"] == 3                                # retried once, two pages, then left for an hour
     assert k.asked[0] == ["done", "tip"] and k.asked[1] == ["tip"]  # one request for both; the closed one is dropped
-    assert k.polls >= 5 and k.hits["done"] == 2 and k.hits["tip"] == k.hits["tomorrow"] == 0
+    assert k.polls >= 5 and k.hits["done"] == 3 and k.hits["tip"] == k.hits["tomorrow"] == 0
     frames = list(iter_archive(cfg.archive_root))
     xs = [x for x in rest_exchanges(frames).values() if (x.start or {}).get("purpose", "").startswith("nba_")]
-    assert Counter(x.start["purpose"] for x in xs) == {"nba_games": 3, "nba_live_status": k.polls, "nba_play_by_play": 2}
+    assert Counter(x.start["purpose"] for x in xs) == {"nba_games": 3, "nba_live_status": k.polls, "nba_play_by_play": 3}
+    plays = [x for x in xs if x.start["purpose"] == "nba_play_by_play"]
+    assert json.loads(plays[1].response_body) == {"pbp": {"periods": []}}
+    assert json.loads(plays[2].response_body)["pbp"]["periods"][0]["events"] == [{"wall_clock": 100}]
     assert "kalshi:milestone:tip" in next(x for x in xs if x.start["purpose"] == "nba_live_status").start["subjects"]
     notes = [json.loads(f["frame"]) for f in frames if f["dir"] == "event"]
     assert [n["milestone"] for n in notes if n["type"] == "nba_game_running"] == ["done", "tip"]

@@ -420,8 +420,8 @@ class Recorder:
 
         async def status_round() -> None:
             games = live.due(now_ms())
-            for body in await nba_live.poll_status(rest, base, games) if games else ():
-                for what, g, details in live.observe(body, now_ms()):
+            for batch, body in await nba_live.poll_status(rest, base, games):
+                for what, g, details in live.observe(batch, body, now_ms()):
                     self.note(f"nba_game_{what}", milestone=g.milestone, title=g.title, start_ms=g.start_ms,
                               status=details.get("status"), period=details.get("period"),
                               period_remaining_time=details.get("period_remaining_time"))
@@ -429,8 +429,8 @@ class Recorder:
 
         async def plays_round() -> None:
             for g in live.plays_due(now_ms()):
-                if await nba_live.fetch_plays(rest, base, g):
-                    g.plays_ms = now_ms()           # a failed fetch is retried at the next check
+                has_plays = await nba_live.fetch_plays(rest, base, g)
+                g.record_plays(has_plays, now_ms())
         return [("nba_games", lambda: self.every("nba_games", self.NBA_CHECK_S, list_round)),
                 ("nba_status", lambda: self.every("nba_status", c["poll_interval_s"], status_round)),
                 ("nba_plays", lambda: self.every("nba_plays", self.NBA_CHECK_S, plays_round))]

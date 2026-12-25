@@ -12,7 +12,7 @@ says. Three tasks share one `LiveGames`:
              the listed start until `after_start_s` after the clock was first seen running;
              then every `slow_interval_s` until Kalshi reports 'closed'.
     plays    the play-by-play once a game is closed, and again `settle_s` after its listed
-             start, for corrections.
+             start, for corrections. Retry missing or empty feeds with backoff until pruned.
 
 The start is read from the game clock, not from `status`: a status may change before the tip,
 at which the clock leaves 12:00 of period 1. Nothing here decides a start or links a game to a
@@ -25,10 +25,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
+from .kalshi import timed_plays
 from .rest import RestRecorder
 
 BATCH_MAX = 100             # milestones per /live_data/batch request (Kalshi's limit)
 FIRST_CLOCK = "12:00"       # a period's clock before it runs
+PLAYS_RETRY_S = (30, 60, 120, 300, 900, 3600)
 _INTS = ("poll_interval_s", "lead_s", "tail_s", "after_start_s", "slow_interval_s", "give_up_s",
          "settle_s", "list_interval_s", "list_lookback_s")
 
@@ -65,7 +67,19 @@ class LiveGame:
     running_ms: int | None = None       # when a poll first showed the clock running
     closed_ms: int | None = None
     polled_ms: int | None = None        # the last poll that answered for this game
-    plays_ms: int | None = None         # the last play-by-play archived
+    plays_ms: int | None = None         # last response with timestamped plays
+    plays_failures: int = 0
+    plays_retry_ms: int | None = None
+
+    def record_plays(self, has_plays: bool, t_ms: int) -> None:
+        if has_plays:
+            self.plays_ms = t_ms
+            self.plays_failures = 0
+            self.plays_retry_ms = None
+        else:
+            delay = PLAYS_RETRY_S[min(self.plays_failures, len(PLAYS_RETRY_S) - 1)]
+            self.plays_retry_ms = t_ms + delay * 1000
+            self.plays_failures += 1
 
     @property
     def subjects(self) -> list[str]:
@@ -113,12 +127,13 @@ class LiveGames:
                 out.append(g)
         return sorted(out, key=lambda g: (g.start_ms, g.milestone))
 
-    def observe(self, body: bytes, t_ms: int) -> list[tuple[str, LiveGame, dict]]:
-        """Read one batch response; returns what changed: ("running" | "closed", game, details)."""
+    def observe(self, batch: list[LiveGame], body: bytes, t_ms: int) -> list[tuple[str, LiveGame, dict]]:
+        """Only update schedules still current when their batch response arrives."""
+        requested = {g.milestone: g for g in batch}
         news = []
         for entry in json.loads(body).get("live_datas") or []:
-            g, details = self.games.get(entry.get("milestone_id")), entry.get("details") or {}
-            if g is None:
+            g, details = requested.get(entry.get("milestone_id")), entry.get("details") or {}
+            if g is None or self.games.get(g.milestone) is not g:
                 continue
             g.polled_ms = t_ms
             if g.running_ms is None and running(details):
@@ -133,6 +148,8 @@ class LiveGames:
         """Closed games with no play-by-play yet, or only one from before they settled."""
         out = []
         for g in self.games.values():
+            if g.plays_retry_ms is not None and t_ms < g.plays_retry_ms:
+                continue
             settled = g.start_ms + self.cfg["settle_s"] * 1000
             if g.closed_ms is not None and (g.plays_ms is None or g.plays_ms < settled <= t_ms):
                 out.append(g)
@@ -158,20 +175,20 @@ async def list_games(rest: RestRecorder, base: str, cfg: dict, t_ms: int) -> tup
             return out, True
 
 
-async def poll_status(rest: RestRecorder, base: str, games: list[LiveGame]) -> list[bytes]:
-    """The live status of `games`, in as few requests as Kalshi allows; the bodies that arrived."""
-    bodies = []
+async def poll_status(rest: RestRecorder, base: str, games: list[LiveGame]) -> list[tuple[list[LiveGame], bytes]]:
+    """Keep each response with the schedules requested, even if a listing changes mid-poll."""
+    batches = []
     for i in range(0, len(games), BATCH_MAX):
         part = games[i:i + BATCH_MAX]
         res = await rest.request("GET", base, "/live_data/batch", purpose="nba_live_status",
                                  params=[("milestone_ids", g.milestone) for g in part],
                                  subjects=[s for g in part for s in g.subjects])
         if res.ok and res.body is not None:
-            bodies.append(res.body)
-    return bodies
+            batches.append((part, res.body))
+    return batches
 
 
 async def fetch_plays(rest: RestRecorder, base: str, g: LiveGame) -> bool:
     res = await rest.request("GET", base, f"/live_data/milestone/{g.milestone}/game_stats",
                              purpose="nba_play_by_play", subjects=g.subjects)
-    return res.ok
+    return res.ok and res.body is not None and any(timed_plays(res.body))
