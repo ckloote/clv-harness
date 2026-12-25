@@ -8,7 +8,9 @@ import json
 import os
 from collections import Counter
 from datetime import date
+from unittest.mock import AsyncMock
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from raw_recorder import backfill, cli
@@ -515,6 +517,25 @@ class Nba:
         self.hits[request.path] += 1
         status = self.statuses.get(request.match_info["m"], "closed")
         return web.json_response({"live_data": {"details": {"status": status}}})
+
+
+@pytest.mark.parametrize("concurrency", [0, -1, True, 1.5, "4"])
+async def test_nba_rejects_invalid_concurrency_before_requesting_milestones(tmp_path, concurrency):
+    cfg = backfill_config(tmp_path, "https://example.invalid")
+    cfg.backfill["kalshi_nba"]["concurrency"] = concurrency
+    fetcher = AsyncMock(spec=backfill.Fetcher)
+    fetcher.get.return_value = None
+    with pytest.raises(ValueError, match=r"backfill\.kalshi_nba\.concurrency must be a positive integer"):
+        await backfill.kalshi_nba(fetcher, cfg.backfill, cfg.kalshi["base_url"], [], NOW_S)
+    fetcher.get.assert_not_awaited()
+
+
+async def test_zero_nba_concurrency_fails_before_opening_the_archive(tmp_path, monkeypatch, capsys):
+    cfg = backfill_config(tmp_path, "https://example.invalid")
+    cfg.backfill["kalshi_nba"]["concurrency"] = 0
+    assert await run_cli(cfg, monkeypatch, ["kalshi_nba"]) == 2
+    assert "backfill.kalshi_nba.concurrency must be a positive integer" in capsys.readouterr().err
+    assert not cfg.backfill_root.exists()
 
 
 async def test_nba_games_are_fetched_once_settled_and_again_only_when_they_can_change(tmp_path, monkeypatch, capsys):

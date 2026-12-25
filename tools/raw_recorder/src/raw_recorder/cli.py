@@ -161,6 +161,12 @@ def _close(archive: ArchiveWriter) -> list[BaseException]:
 
 
 async def _backfill(cfg: Config, sources: list[str], ranges) -> int:
+    if "kalshi_nba" in sources:
+        try:
+            backfill.nba_concurrency(cfg.backfill)
+        except ValueError as exc:
+            print(f"backfill: {exc}", file=sys.stderr)
+            return 2
     root = cfg.backfill_root
     lock = ArchiveLock(root)
     if not lock.acquire():

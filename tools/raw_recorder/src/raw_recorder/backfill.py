@@ -358,6 +358,13 @@ async def kalshi(f: Fetcher, cfg: dict, base: str, series: str, ranges: Ranges, 
 
 # -- Kalshi NBA play-by-play (A2) --------------------------------------------------------------------------
 
+def nba_concurrency(cfg: dict) -> int:
+    value = cfg.get("kalshi_nba", {}).get("concurrency")
+    if type(value) is not int or value < 1:  # TOML booleans are not permit counts
+        raise ValueError("backfill.kalshi_nba.concurrency must be a positive integer")
+    return value
+
+
 async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: int) -> Counter:
     """The play-by-play and last live status of every NBA game that started at least
     `settle_s` ago. A milestone is a game when its league is the NBA and it names an event
@@ -365,6 +372,7 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
     postponed game keeps its milestone and moves its start). The status comes first:
     each run fetches it again until Kalshi reports 'closed', and the play-by-play until a copy
     with plays was fetched after that, so a game still in progress never leaves a partial one."""
+    gate = asyncio.Semaphore(nba_concurrency(cfg))
     c, seen = cfg["kalshi_nba"], Counter()
     listed = await _pages(f, base, "/milestones", {"limit": "500", "type": "basketball_game",
                                                    "minimum_start_date": f"{c['first_day']}T00:00:00Z"},
@@ -374,7 +382,6 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
         tickers = [t for t in m.get("primary_event_tickers") or [] if t.startswith(c["series"] + "-")]
         if tickers and (m.get("details") or {}).get("league") == "NBA":
             games[m["id"]] = (_iso_s(m["start_date"]), tickers)
-    gate = asyncio.Semaphore(c["concurrency"])
 
     async def one(mid: str, start_s: int, tickers: list[str]) -> None:
         subjects = [f"kalshi:milestone:{mid}"] + [f"kalshi:event:{t}" for t in tickers]
