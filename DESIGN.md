@@ -672,7 +672,7 @@ Every threshold, interval, notional and tolerance the harness uses is listed her
 | `book.full_snapshot_interval_s` | 300, plus after every resync | provisional | A1 one-week storage pilot |
 | **Polling** | | | |
 | `odds.poll_interval_s` | 300 | provisional | A4 quota budget |
-| `scores.poll_interval_s` | 60, from scheduled −20 min until in-progress is observed or scheduled +4 h | provisional | A2 |
+| `scores.poll_interval_s` | 10, from scheduled −20 min until 5 min after the game clock is first seen running, or scheduled +4 h | provisional | A2 |
 | `odds.quota_target_utilization` | 0.65 of monthly credits | provisional | A4 |
 | `odds.quota_degrade_at` | 0.85 used, or projected exhaustion before reset | provisional | A4 |
 | `poll.liveness_max_s` | 30 since the subject's last successful poll, changed or unchanged | provisional | A4: 3× the R0 Kalshi and Novig public-book poll intervals; a missed or failed poll is also a `collection_gap` |

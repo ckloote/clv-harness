@@ -13,7 +13,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import RECORDER_VERSION, discovery, faults, kalshi, leagues, mlb, redact
+from . import RECORDER_VERSION, discovery, faults, kalshi, leagues, mlb, nba_live, redact
 from .archive import ArchiveWriter, Stream, find_parts, iter_file, now_ms, recover_orphans
 from .config import Config, Game, LeagueEvent, combine, discovered_games, load_events, load_games, shadowed
 from .novig import public as novig_public
@@ -70,6 +70,7 @@ class Recorder:
     WAKE_CHECK_S = 5            # the longest a periodic task sleeps before looking at the wall clock
     ODDS_CHECK_S = 15           # how often the odds poller looks for an odds window that opened
     CATALOG_CHECK_S = 30        # how often newly active Novig markets get their catalog evidence
+    NBA_CHECK_S = 30            # how often the NBA game list and play-by-play are checked for work due
     CLOCK_CHECK_S = 5           # how often an unsynchronized clock is checked again at startup
 
     def __init__(self, cfg: Config, games: list[Game], inhibitor: SleepInhibitor | None = None,
@@ -320,6 +321,12 @@ class Recorder:
             self.warn_config(f"league discovery off ({', '.join(names)}): [novig] is disabled in {cfg.path}")
         if cfg.enabled(cfg.kalshi):
             specs += self._kalshi_specs(http)
+        if cfg.nba_live["enabled"]:
+            if cfg.enabled(cfg.kalshi):
+                specs += self._nba_specs(http)
+            else:
+                self.note("nba_live_disabled", reason="kalshi disabled")
+                self.warn_config(f"NBA live status off: [kalshi] is disabled in {cfg.path}")
         if cfg.enabled(cfg.odds_api):
             specs += self._odds_specs(http)
         if cfg.enabled(cfg.mlb):
@@ -388,6 +395,45 @@ class Recorder:
             await kalshi.poll_orderbooks(k_rest, cfg.kalshi["base_url"], tickers)
         specs.append(("kalshi", lambda: self.every("kalshi", p.kalshi_poll_interval_s, kalshi_round)))
         return specs
+
+    def _nba_specs(self, http: aiohttp.ClientSession) -> list:
+        # A2: NBA game status through each start, and the play-by-play after the game
+        # (raw_recorder.nba_live). The plays have their own task: a slow one delays no poll.
+        c, base = self.cfg.nba_live, self.cfg.kalshi["base_url"]
+        rest, live = self.rest(http, "kalshi", "nba"), nba_live.LiveGames(c)
+        listed_ms: list[int | None] = [None]
+
+        async def list_round() -> None:
+            t = now_ms()
+            if listed_ms[0] is not None and t - listed_ms[0] < c["list_interval_s"] * 1000:
+                return
+            milestones, complete = await nba_live.list_games(rest, base, c, t)
+            changed = live.update(milestones)
+            live.prune(t)
+            if complete:                            # a failed listing is retried at the next check
+                listed_ms[0] = t
+            if changed:
+                self.note("nba_games_listed", games=[{"milestone": g.milestone, "title": g.title,
+                          "start_ms": g.start_ms, "tickers": list(g.tickers)} for g in changed])
+                print(f"raw-recorder: NBA live status: {len(changed)} games new or moved, {len(live.games)} listed",
+                      file=sys.stderr, flush=True)
+
+        async def status_round() -> None:
+            games = live.due(now_ms())
+            for body in await nba_live.poll_status(rest, base, games) if games else ():
+                for what, g, details in live.observe(body, now_ms()):
+                    self.note(f"nba_game_{what}", milestone=g.milestone, title=g.title, start_ms=g.start_ms,
+                              status=details.get("status"), period=details.get("period"),
+                              period_remaining_time=details.get("period_remaining_time"))
+                    print(f"raw-recorder: NBA {g.title}: {what}", file=sys.stderr, flush=True)
+
+        async def plays_round() -> None:
+            for g in live.plays_due(now_ms()):
+                if await nba_live.fetch_plays(rest, base, g):
+                    g.plays_ms = now_ms()           # a failed fetch is retried at the next check
+        return [("nba_games", lambda: self.every("nba_games", self.NBA_CHECK_S, list_round)),
+                ("nba_status", lambda: self.every("nba_status", c["poll_interval_s"], status_round)),
+                ("nba_plays", lambda: self.every("nba_plays", self.NBA_CHECK_S, plays_round))]
 
     def _odds_specs(self, http: aiohttp.ClientSession) -> list:
         # The Odds API, only inside odds windows, stopping at the credit floor.

@@ -188,9 +188,9 @@ status = "provisional"
 revised_by = "A4 quota budget"
 
 [scores.poll_interval_s]
-value = 60
+value = 10
 from_scheduled_s = -1200        # scheduled −20 min
-until_scheduled_s = 14400       # until in-progress is observed, or scheduled +4 h
+until_scheduled_s = 14400       # until 5 min after the game clock is first seen running, or scheduled +4 h
 status = "provisional"
 revised_by = "A2"
 

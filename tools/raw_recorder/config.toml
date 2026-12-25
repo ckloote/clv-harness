@@ -91,6 +91,21 @@ first_day = "2026-10-29"                    # UTC; the first NBA game A1 recorde
 settle_s = 43200                            # fetch a game's feed from 12 h after its listed start
 concurrency = 4                             # games in flight; min_interval_s still paces the host
 
+# A2: live NBA game status and play-by-play from Kalshi (raw_recorder.nba_live;
+# docs/decisions/2026-12-24-a2-scope-and-nba-source.md). It needs [kalshi] enabled.
+[nba_live]
+enabled = true
+series = "KXNBAGAME"                        # the game-winner series: which milestones are NBA games
+poll_interval_s = 10                        # scores.poll_interval_s
+lead_s = 1200                               # scores.poll_interval_s, from scheduled: 20 min before the listed start
+tail_s = 14400                              # scores.poll_interval_s, until scheduled: +4 h if the clock is never seen running
+after_start_s = 300                         # keep that interval 5 min past the first poll with the clock running
+slow_interval_s = 300                       # then until Kalshi reports 'closed'
+give_up_s = 86400                           # or until 24 h after the listed start
+settle_s = 43200                            # the play-by-play again 12 h after the listed start, for corrections
+list_interval_s = 3600                      # the game list
+list_lookback_s = 129600                    # games whose market closed up to 36 h ago: a restart finds them
+
 # Leagues other than MLB (A1; raw_recorder.leagues): found from the Novig catalog alone
 # every [discovery] interval, written to <archive>/events.discovered.toml, and recorded from
 # a1.capture_lead_s before each scheduled start. Enabled at the A1 cutover, 2026-10-29, once the

@@ -89,6 +89,10 @@ def test_recorder_copies_match():
     assert param("stream.reconnect_backoff_s") == rec["stream"]["reconnect_backoff_s"]
     for name, value in rec["a1"].items():
         assert param(f"a1.{name}") == value, name
+    scores = PARAMS["scores.poll_interval_s"]
+    window = tomllib.loads(PARAMS_PATH.read_text())["scores"]["poll_interval_s"]
+    assert (scores.value, -window["from_scheduled_s"], window["until_scheduled_s"]) == (
+        rec["nba_live"]["poll_interval_s"], rec["nba_live"]["lead_s"], rec["nba_live"]["tail_s"])
 
 
 def test_unknown_key_is_an_error():
