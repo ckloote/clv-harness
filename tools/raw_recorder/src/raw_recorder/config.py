@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import nba_live
+
 DEFAULT_DIR = Path(__file__).resolve().parents[2]   # tools/raw_recorder/
 DEFAULT_CONFIG = DEFAULT_DIR / "config.toml"
 DEFAULT_GAMES = DEFAULT_DIR / "games.toml"
@@ -108,6 +110,7 @@ class Config:
     backfill: dict = field(default_factory=dict)
     leagues: tuple[dict, ...] = ()          # [[league]] entries, enabled or not
     faults: dict = field(default_factory=lambda: {"enabled": False})
+    nba_live: dict = field(default_factory=lambda: {"enabled": False})      # A2: raw_recorder.nba_live
 
     @property
     def backfill_root(self) -> Path:
@@ -196,7 +199,8 @@ def load_config(path: Path | None = None) -> Config:
                   odds_api=doc["odds_api"], mlb=doc["mlb"], games_path=games,
                   discovery=doc.get("discovery", {"enabled": False}), backfill=doc.get("backfill", {}),
                   leagues=tuple(_league(lg) for lg in doc.get("league", [])),
-                  faults=doc.get("faults", {"enabled": False}))
+                  faults=doc.get("faults", {"enabled": False}),
+                  nba_live=nba_live.check(doc.get("nba_live", {"enabled": False})))
 
 
 def _league(lg: dict) -> dict:

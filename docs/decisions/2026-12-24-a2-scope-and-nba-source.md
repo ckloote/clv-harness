@@ -57,6 +57,18 @@ Run 2026-12-24 into `archive-hist/kalshi_nba_hist/`: 392 past games from 2026-10
 3. **The recorder collects it live from here on.** It polls each game's live status through the start, which gives a `[last pregame, first in-progress]` interval independent of `wall_clock`, and reads the play-by-play after the game.
 4. **A new resolver version** handles the NBA. MLB results under `off-v0.1` do not change.
 
+### Live collection, as built (2026-12-24)
+
+`raw_recorder.nba_live`, in the recorder on the Pi:
+
+- **The interval is 10 s**, not the 60 s `scores.poll_interval_s` had. The start is only known to within one poll, and 60 s would use up all of `close.buffer_s`. One batch request covers every game due.
+- **The start is read from the game clock** leaving 12:00 of period 1, not from `status`, which may change before the tip. The raw responses hold both.
+- **Polling starts 20 min before the listed start** and keeps its rate until 5 min after the clock is first seen running. Those minutes show how far Kalshi's feed trails its own times. It then slows to every 5 min until the game is `closed`.
+- **A moved start resets the polling schedule.** The recorder archives any status response still in flight for the old schedule and ignores it when scheduling polls for the new start.
+- **The play-by-play is fetched when the game closes**, and again 12 h after the listed start, for corrections. If a request fails or returns no plays with a `wall_clock`, the recorder retries after 30 s, then 1, 2, 5 and 15 min, then hourly until it receives timestamped plays or drops the game from its list.
+- **A poll that fails is not a pregame observation.** The import must take the last poll that answered, so a failure widens the interval.
+- **What it cannot show:** a delay in Kalshi's live status itself. The first poll with the clock running is an upper bound on the tip. The last one before it is a lower bound only if the feed was current.
+
 ## Scope of A2, in order
 
 1. **Backfill** Kalshi milestones and play-by-play for every NBA game since 2026-10-29.
