@@ -86,7 +86,9 @@ def recorder_events(frames, kind):
 async def test_the_relay_forwards_the_signed_upgrade_and_every_frame_unchanged(tmp_path):
     state = new_state()
     async with Rig(tmp_path, state, busy_feed=False) as rig:
-        await asyncio.sleep(1.5)
+        # Until a probe is answered, not for a fixed time: a subscribe reply that lands after the
+        # once-a-second maintenance began its first tick puts the first probe at the second tick.
+        await rig.until(lambda: any("snapshot" in r for r in state["requests"]) and not rig.streams[0].conn.probes)
     up = state["upgrades"][0]
     assert up["Novig-Key-Id"] == "key-1" and "Novig-Signature" in up and "Novig-Timestamp" in up
     frames = rig.frames()
