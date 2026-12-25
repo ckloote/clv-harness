@@ -84,10 +84,11 @@ def game_stats_summary(body: str) -> dict:
     tip. A feed cut short has plays but no tip; a game without a feed has neither. Only
     TxODDS times count: Kalshi's other supplier, Stats Perform, stamps plays in late batches."""
     periods = (_status(body).get("pbp") or {}).get("periods") or []
-    plays = [e for p in periods for e in p.get("events") or [] if e.get("wall_clock")]
-    first = min(plays, key=lambda e: e["wall_clock"], default={})
-    return {"plays": len(plays), "tip": (first.get("event_type") == "opentip" and first.get("clock") == "12:00"
-                                         and str(first.get("play_id")).startswith("txodds:"))}
+    plays = [(p.get("period_number"), e) for p in periods for e in p.get("events") or [] if e.get("wall_clock")]
+    period, first = min(plays, key=lambda play: play[1]["wall_clock"], default=(None, {}))
+    tip = (period == 1 and first.get("event_type") == "opentip" and first.get("clock") == "12:00"
+           and str(first.get("play_id")).startswith("txodds:"))
+    return {"plays": len(plays), "tip": tip}
 
 
 def summarize(purpose: str, body: str):
@@ -99,6 +100,9 @@ def summarize(purpose: str, body: str):
         return mlb_money_markets(purpose, body)
     if purpose == "game_stats":
         return game_stats_summary(body)
+    if purpose == "live_data":
+        live = _status(body).get("live_data") or {}
+        return (live.get("details") or {}).get("status") or ""
     return True
 
 
@@ -354,7 +358,8 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
     """The play-by-play and last live status of every NBA game that started at least
     `settle_s` ago. A milestone is a game when its league is the NBA and it names an event
     of the game-winner series. A copy fetched before the game settled is fetched again (a
-    postponed game keeps its milestone and moves its start), and so is one with no plays."""
+    postponed game keeps its milestone and moves its start). Subsequent runs retry the
+    play-by-play until it has plays and the live status until Kalshi reports 'closed'."""
     c, seen = cfg["kalshi_nba"], Counter()
     listed = await _pages(f, base, "/milestones", {"limit": "500", "type": "basketball_game",
                                                    "minimum_start_date": f"{c['first_day']}T00:00:00Z"},
@@ -374,7 +379,8 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
                               purpose="game_stats", subjects=subjects, final_after_ms=settled_ms,
                               final=lambda s: s["plays"] > 0)
             await f.get("kalshi_nba_hist", "kalshi", base, f"/live_data/milestone/{mid}",
-                        purpose="live_data", subjects=subjects, final_after_ms=settled_ms)
+                        purpose="live_data", subjects=subjects, final_after_ms=settled_ms,
+                        final=lambda status: status == "closed")
         if got is not None:
             seen["with_tip" if got["tip"] else "plays_without_tip" if got["plays"] else "no_plays"] += 1
 
