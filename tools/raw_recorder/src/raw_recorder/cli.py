@@ -172,7 +172,7 @@ async def _backfill(cfg: Config, sources: list[str], ranges) -> int:
             return 2
         for e in recover_orphans(root, session_id=None):
             print(f"sealed orphan {e.file} from an interrupted run")
-        done = backfill.load_done(root)
+        done = backfill.load_done(root, sources)
         signer = load_signer(cfg) if "novig" in sources else None
         if "novig" in sources and signer is None:
             print(f"no ${cfg.novig['key_id_env']}: Novig history routes are skipped", file=sys.stderr)
@@ -184,7 +184,7 @@ async def _backfill(cfg: Config, sources: list[str], ranges) -> int:
         try:
             async with aiohttp.ClientSession() as http:
                 rests = {s: RestRecorder(http, archive.stream(s, f"backfill-{session_id[:12]}"),
-                                         timeout_s=cfg.backfill["rest_timeout_s"]) for s in backfill.SOURCES.values()}
+                                         timeout_s=cfg.backfill["rest_timeout_s"]) for s in (backfill.SOURCES[x] for x in sources)}
                 fetch = asyncio.create_task(backfill.run(rests, done, cfg, sources, ranges, signer))
                 await asyncio.wait({fetch, housekeeping}, return_when=asyncio.FIRST_COMPLETED)
                 if housekeeping.done():         # it ends only when a seal failed
@@ -218,7 +218,7 @@ async def _backfill(cfg: Config, sources: list[str], ranges) -> int:
 
 def cmd_backfill(args) -> int:
     cfg = load_config(args.config)
-    return asyncio.run(_backfill(cfg, args.sources or list(backfill.SOURCES), backfill.parse_ranges(args.dates)))
+    return asyncio.run(_backfill(cfg, args.sources or list(backfill.B1_SOURCES), backfill.parse_ranges(args.dates)))
 
 
 def cmd_games(args) -> int:
@@ -545,8 +545,8 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--game-pk", type=int, help="the game to check (default: the current or next capture window)")
     which.add_argument("--event", help="a league event to check, by its Novig event ID (A1)")
     p.set_defaults(fn=cmd_status)
-    p = add("backfill", help="B1: archive the historical reference inputs into the backfill root; resumable")
-    p.add_argument("sources", nargs="*", choices=list(backfill.SOURCES), help="default: all three")
+    p = add("backfill", help="archive historical inputs (B1's, or A2's NBA tip-offs) into the backfill root; resumable")
+    p.add_argument("sources", nargs="*", choices=list(backfill.SOURCES), help="default: B1's three (mlb, kalshi, novig)")
     p.add_argument("--dates", action="append", metavar="FROM[:TO]",
                    help="only games and files on these dates, YYYY-MM-DD (repeatable; default: everything)")
     p.set_defaults(fn=cmd_backfill)

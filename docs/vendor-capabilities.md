@@ -111,6 +111,7 @@ Source: `docs.novig.com`, read 2026-10-04; targeted streaming and monetary corre
 | Every MLB market in the 2026-10-06 catalog sample, including `MONEY`, read `voids: FMV`. | Own work 2026-10-06 (live public catalog, one event) |
 | Novig's MLB rules for when a game counts (called, suspended, postponed) and the time window for a rescheduled game. A secondary source says postponed or cancelled events void and refund, which contradicts `voids: FMV`. | Unverified — P0 (`docs/measurement-contract.md` §3) |
 | **Observed settlements:** a game postponed 2026-09-22 and played 2026-09-23 (`gamePk` 824785) was settled `WIN`/`LOSS` on the played game, on both the original event and a new event Novig listed for the rescheduled game. A cancelled game (823490) was `CANCELED` and settled `FMV`, at a fair value. Each doubleheader game is its own event. | Own work 2026-10-09 (history route; `docs/feasibility.md` §3) |
+| **NBA full-game winner** (filing `NBAWIN`): overtime counts. A postponed game stands if it tips off within 48 h of the original start (45 days in the playoffs) or the exchange formally moves the date; otherwise it is void. Voids settle at fair value, over the 30 minutes before the news. Results come from the NBA's box score, then ESPN, AP, Fox Sports. | Verified 2026-12-24 ([filing](https://ludlow-filings.s3.us-east-1.amazonaws.com/NBA-winner-anchor-2.0-a.pdf)) |
 
 ### Public exchange data
 
@@ -181,6 +182,7 @@ Source: `docs.novig.com`, read 2026-10-04; targeted streaming and monetary corre
 | Observed settlements: a game postponed and played the next day settled on the played game (824785), and a cancelled game settled `result: scalar`, at a fair price (823490). | Own work 2026-10-09 |
 | MLB game-winner markets are series `KXMLBGAME`, one YES/NO market per team per game; the event ticker encodes the scheduled start in Eastern time and both teams (`KXMLBGAME-26OCT071800LADATL`). The order-book endpoint accepts `depth`. | Own work 2026-10-06 (live public API) |
 | `KXMLBGAME` rules: YES if the named team wins the game "originally scheduled" for the encoded date and time. A postponed or delayed game keeps the market open until the rescheduled game finishes, within two days. A game cancelled, or rescheduled more than two days away, resolves "to a fair price". The market closes early once a winner is declared (`can_close_early`, `settlement_timer_seconds` 120). Price structure `linear_cent`. | Own work 2026-10-07 (`rules_primary`/`rules_secondary` in archived market responses) |
+| `GET /milestones` links real games to event tickers, and `GET /live_data/milestone/{id}/game_stats` returns their play-by-play. No authentication is needed. NBA plays carry `wall_clock` in whole seconds and list newest first. Two suppliers appear in `play_id`: TxODDS (379 of 392 past games; 376 start with an `opentip` at 12:00) and Stats Perform (13 games, 2026-11-23 to 11-25), whose plays share late, batched times. How long it is kept, and what `wall_clock` measures, are undocumented. | Own work 2026-12-24 ([game stats](https://docs.kalshi.com/api-reference/live-data/get-game-stats)) |
 
 ---
 
