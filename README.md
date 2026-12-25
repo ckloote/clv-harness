@@ -421,6 +421,12 @@ uv run clv backfill coverage
 4. The second `import` loads candles and trades for the linked markets, up to each game's first pitch.
 5. `coverage` writes the per-game table and its waterfall to `data/b1/`.
 
+**NBA tip-offs (A2).** `kalshi_nba` is a separate source, fetched only when named: Kalshi's play-by-play for every past NBA game, into `archive-hist/kalshi_nba_hist/` (`docs/decisions/2026-12-24-a2-scope-and-nba-source.md`). Nothing imports it yet.
+
+```bash
+uv run raw-recorder backfill kalshi_nba
+```
+
 `clv trace --execution N` shows one trade and every record of it. `clv trace --close N` shows one historical close (B2) with its candle, or every execution in its trade window, each cited to its frame. The method is in `docs/decisions/2026-10-14-b1-reference-import.md`.
 
 ## Historical closes and check 1 (B2)

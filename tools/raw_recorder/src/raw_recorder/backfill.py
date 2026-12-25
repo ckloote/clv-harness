@@ -1,4 +1,4 @@
-"""B1 backfill: archive the historical reference inputs (DESIGN.md §13 Track B, §7.1).
+"""Backfills: archive the historical reference inputs (DESIGN.md §13 Track B and A2, §7.1).
 
 Every request goes through the REST envelope into a separate archive root
 (`[backfill] root`, default `<repo>/archive-hist`), so the imported bytes are
@@ -15,6 +15,9 @@ live recorder service.
     novig_hist   the daily trades.csv and markets.csv from novig_first_day, and
                  /v3/history/markets|events for every MLB MONEY market in them,
                  signed with the trading::read key (never a management key)
+    kalshi_nba   A2's NBA tip-offs (docs/decisions/2026-12-24-a2-scope-and-nba-source.md):
+                 the basketball milestones, and per past NBA game its play-by-play and
+                 its last live status. Run by name only: it is not one of B1's inputs
 
 **Resumable.** A run first reads what the archive already holds: a request
 that completed with a 2xx is not sent again, and anything that failed (a
@@ -53,11 +56,12 @@ from . import redact
 from .archive import SEALED_SUFFIX, iter_file
 from .rest import RestRecorder, Signer, build_query
 
-SOURCES = {"mlb": "mlb_hist", "kalshi": "kalshi_hist", "novig": "novig_hist"}
+SOURCES = {"mlb": "mlb_hist", "kalshi": "kalshi_hist", "novig": "novig_hist", "kalshi_nba": "kalshi_nba_hist"}
+B1_SOURCES = ("mlb", "kalshi", "novig")         # what a run without named sources fetches
 
 # Bodies an import or a later step reads back are kept from the archive index; for the large
 # ones (candles, CSVs, play-by-play) only what a later step needs is kept.
-_KEEP = {"schedule", "teams", "cutoff", "events", "markets", "index", "history_market", "history_event"}
+_KEEP = {"schedule", "teams", "cutoff", "events", "markets", "milestones", "index", "history_market", "history_event"}
 _SETTLED = {"settled", "finalized"}
 _RETRY_STATUSES = {429}
 
@@ -75,6 +79,18 @@ def mlb_money_markets(purpose: str, body: str) -> frozenset[str]:
     return frozenset(r["marketId"] for r in rows if r.get("reportTicker") in ("MLB-MONEY", "MLB-WINNER"))
 
 
+def game_stats_summary(body: str) -> dict:
+    """What a Kalshi play-by-play holds: its plays, and whether its earliest one is the opening
+    tip. A feed cut short has plays but no tip; a game without a feed has neither. Only
+    TxODDS times count: Kalshi's other supplier, Stats Perform, stamps plays in late batches."""
+    periods = (_status(body).get("pbp") or {}).get("periods") or []
+    plays = [(p.get("period_number"), e) for p in periods for e in p.get("events") or [] if e.get("wall_clock")]
+    period, first = min(plays, key=lambda play: play[1]["wall_clock"], default=(None, {}))
+    tip = (period == 1 and first.get("event_type") == "opentip" and first.get("clock") == "12:00"
+           and str(first.get("play_id")).startswith("txodds:"))
+    return {"plays": len(plays), "tip": tip}
+
+
 def summarize(purpose: str, body: str):
     if purpose in _KEEP:
         return body
@@ -82,6 +98,11 @@ def summarize(purpose: str, body: str):
         return {"cursor": json.loads(body).get("cursor") or ""}
     if purpose in ("trades_csv", "markets_csv"):
         return mlb_money_markets(purpose, body)
+    if purpose == "game_stats":
+        return game_stats_summary(body)
+    if purpose == "live_data":
+        live = _status(body).get("live_data") or {}
+        return (live.get("details") or {}).get("status") or ""
     return True
 
 
@@ -97,13 +118,14 @@ def _key(source: str, url: str) -> tuple[str, str, str]:
     return source, parts["origin"] + parts["path"], parts["query"]
 
 
-def load_done(root: Path) -> dict[tuple[str, str, str], tuple[object, int]]:
+def load_done(root: Path, sources: Iterable[str] = tuple(SOURCES)) -> dict[tuple[str, str, str], tuple[object, int]]:
     """What earlier runs fetched: every request in the sealed archive that completed with a
     2xx, keyed by source, URL and query, with its summary and when it completed. A request
     fetched more than once keeps its latest response: segment names carry random session
-    IDs, so their order says nothing about time. Reads one segment at a time."""
+    IDs, so their order says nothing about time. Reads one segment at a time, and only the
+    named sources: the whole archive is gigabytes."""
     done: dict[tuple[str, str, str], tuple[object, int]] = {}
-    for source in SOURCES.values():
+    for source in (SOURCES[s] for s in sources):
         pending: dict[str, dict] = {}
         for path in sorted(Path(root).glob(f"{source}/*/*{SEALED_SUFFIX}")):
             for f in iter_file(path):
@@ -183,6 +205,10 @@ class Fetcher:
             return self.done[key][0]
         self.stats.failed.append((source, path, query, res.status or res.failure))
         return None
+
+    def fetched_at(self, source: str, base: str, path: str) -> int:
+        """When the copy held of a request without a query completed, in milliseconds."""
+        return self.done[_key(source, base.rstrip("/") + path)][1]
 
 
 # -- date ranges ---------------------------------------------------------------------------------------
@@ -264,11 +290,12 @@ def trade_windows(lo_s: int, hi_s: int, cutoff: dict) -> list[tuple[str, int, in
     return out
 
 
-async def _pages(f: Fetcher, base: str, path: str, params: dict, purpose: str, subjects: list[str], key: str):
+async def _pages(f: Fetcher, base: str, path: str, params: dict, purpose: str, subjects: list[str], key: str,
+                 source: str = "kalshi_hist"):
     """Every page of a cursor-paged Kalshi listing, fetched fresh; stops at a failed page."""
     out, cursor = [], ""
     while True:
-        body = await f.get("kalshi_hist", "kalshi", base, path, purpose=purpose, subjects=subjects, fresh=True,
+        body = await f.get(source, "kalshi", base, path, purpose=purpose, subjects=subjects, fresh=True,
                            params=dict(params, **({"cursor": cursor} if cursor else {})))
         if body is None:
             break                                   # retried next run; what was listed so far proceeds
@@ -326,6 +353,59 @@ async def kalshi(f: Fetcher, cfg: dict, base: str, series: str, ranges: Ranges, 
                 cursor = (page or {}).get("cursor", "")
                 if not cursor:
                     break
+    return seen
+
+
+# -- Kalshi NBA play-by-play (A2) --------------------------------------------------------------------------
+
+def nba_concurrency(cfg: dict) -> int:
+    value = cfg.get("kalshi_nba", {}).get("concurrency")
+    if type(value) is not int or value < 1:  # TOML booleans are not permit counts
+        raise ValueError("backfill.kalshi_nba.concurrency must be a positive integer")
+    return value
+
+
+async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: int) -> Counter:
+    """The play-by-play and last live status of every NBA game that started at least
+    `settle_s` ago. A milestone is a game when its league is the NBA and it names an event
+    of the game-winner series. A copy fetched before the game settled is fetched again (a
+    postponed game keeps its milestone and moves its start). The status comes first:
+    each run fetches it again until Kalshi reports 'closed', and the play-by-play until a copy
+    with plays was fetched after that, so a game still in progress never leaves a partial one."""
+    gate = asyncio.Semaphore(nba_concurrency(cfg))
+    c, seen = cfg["kalshi_nba"], Counter()
+    listed = await _pages(f, base, "/milestones", {"limit": "500", "type": "basketball_game",
+                                                   "minimum_start_date": f"{c['first_day']}T00:00:00Z"},
+                          "milestones", [f"kalshi:series:{c['series']}"], "milestones", source="kalshi_nba_hist")
+    games = {}
+    for m in listed:
+        tickers = [t for t in m.get("primary_event_tickers") or [] if t.startswith(c["series"] + "-")]
+        if tickers and (m.get("details") or {}).get("league") == "NBA":
+            games[m["id"]] = (_iso_s(m["start_date"]), tickers)
+
+    async def one(mid: str, start_s: int, tickers: list[str]) -> None:
+        subjects = [f"kalshi:milestone:{mid}"] + [f"kalshi:event:{t}" for t in tickers]
+        settled_ms = (start_s + c["settle_s"]) * 1000
+        async with gate:
+            live = f"/live_data/milestone/{mid}"
+            closed = await f.get("kalshi_nba_hist", "kalshi", base, live, purpose="live_data", subjects=subjects,
+                                 final_after_ms=settled_ms, final=lambda status: status == "closed") == "closed"
+            after = max(settled_ms, f.fetched_at("kalshi_nba_hist", base, live)) if closed else settled_ms
+            got = await f.get("kalshi_nba_hist", "kalshi", base, live + "/game_stats", purpose="game_stats",
+                              subjects=subjects, final_after_ms=after, final=lambda s: closed and s["plays"] > 0)
+        if got is not None:
+            seen["with_tip" if got["tip"] else "plays_without_tip" if got["plays"] else "no_plays"] += 1
+
+    jobs = []
+    for mid, (start_s, tickers) in sorted(games.items(), key=lambda kv: kv[1][0]):
+        if start_s + c["settle_s"] > now_s:
+            seen["not_settled"] += 1
+        elif not in_ranges(datetime.fromtimestamp(start_s, timezone.utc).date(), ranges, 1):
+            seen["out_of_range"] += 1
+        else:
+            seen["games"] += 1
+            jobs.append(one(mid, start_s, tickers))
+    await asyncio.gather(*jobs)
     return seen
 
 
@@ -397,7 +477,7 @@ async def novig(f: Fetcher, cfg: dict, data_url: str, host: str, signer: Signer 
 
 async def run(rests: dict[str, RestRecorder], done: dict, cfg, sources: Iterable[str], ranges: Ranges,
               signer: Signer | None, now_s: int | None = None) -> tuple[Stats, dict[str, Counter]]:
-    """Fetch what the archive lacks for each source, the three hosts in parallel."""
+    """Fetch what the archive lacks for each source, in parallel; requests are paced per host."""
     b = cfg.backfill
     now_s = int(time.time()) if now_s is None else now_s
     today = datetime.fromtimestamp(now_s, timezone.utc).date()
@@ -405,6 +485,7 @@ async def run(rests: dict[str, RestRecorder], done: dict, cfg, sources: Iterable
     jobs = {
         "mlb": lambda: mlb(f, b, cfg.mlb["base_url"], ranges, today),
         "kalshi": lambda: kalshi(f, b, cfg.kalshi["base_url"], cfg.kalshi["series_ticker"], ranges, now_s),
+        "kalshi_nba": lambda: kalshi_nba(f, b, cfg.kalshi["base_url"], ranges, now_s),
         "novig": lambda: novig(f, b, b["novig_data_url"], cfg.novig["host"], signer, ranges, today),
     }
     names = [s for s in jobs if s in set(sources)]

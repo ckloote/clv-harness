@@ -85,6 +85,13 @@ rest_timeout_s = 180                        # a day's trades.csv is tens of MB
 segment_max_s = 300                         # seal every 5 min: at 10 requests/s of trade pages an hour is ~10 GB unpacked
 min_interval_s = { mlb = 0.2, kalshi = 0.1, novig_data = 0.5, novig_history = 0.3 }   # per host, between requests
 
+# A2's NBA tip-offs, from Kalshi's milestones and play-by-play (docs/decisions/2026-12-24-a2-scope-and-nba-source.md)
+[backfill.kalshi_nba]
+series = "KXNBAGAME"                        # the game-winner series: which milestones are NBA games
+first_day = "2026-10-29"                    # UTC; the first NBA game A1 recorded starts on 10-30 UTC
+settle_s = 43200                            # fetch a game's feed from 12 h after its listed start
+concurrency = 4                             # games in flight; min_interval_s still paces the host
+
 # Leagues other than MLB (A1; raw_recorder.leagues): found from the Novig catalog alone
 # every [discovery] interval, written to <archive>/events.discovered.toml, and recorded from
 # a1.capture_lead_s before each scheduled start. Enabled at the A1 cutover, 2026-10-29, once the

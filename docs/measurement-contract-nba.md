@@ -18,6 +18,7 @@ Every rule below is marked as either **verified** or **unverified**, and the own
 ## 2. The canonical contract
 
 **Canonical event:** one NBA game, identified by the league's `gameId`.
+- **Needs a replacement:** `gameId` comes from NBA.com, whose terms bar this use (`docs/decisions/2026-12-24-a2-scope-and-nba-source.md`).
 - Its first digits are believed to encode the season type: preseason, regular season, All-Star, playoffs, Play-In. **Unverified — A2.**
 - The date and teams alone never identify a game.
 - Whether a postponed game keeps its `gameId` is **unverified — A2**.
@@ -28,12 +29,12 @@ Every rule below is marked as either **verified** or **unverified**, and the own
 
 | State | What happened | Novig `MONEY` |
 |---|---|---|
-| **N1** | Tipped off and completed, including overtime | Winner (assumed; unverified) |
-| **N2** | Postponed before tip-off, played later | Unverified. The MLB analogue (S5) settled on the rescheduled game; for NBA, `voids: FMV` may instead settle at a fair value |
-| **N3** | Postponed and cancelled | `FMV` (assumed from `voids`) |
-| **N4** | Started and not completed | Unverified; expected to be extremely rare |
+| **N1** | Tipped off and completed, including overtime | Winner, overtime included. **Verified** |
+| **N2** | Postponed before tip-off, played later | The played game's winner, if it tips off within 48 h of the original start (45 days in the playoffs) or Novig formally moves the date. Otherwise fair value. **Verified** |
+| **N3** | Postponed and cancelled | Fair value: the 30 minutes of trading before the news. **Verified** |
+| **N4** | Started and not completed | The winner if the NBA records one, or if play resumes within the same window. Otherwise fair value. **Verified** |
 
-Sources: the `voids: FMV` catalog field is observed on every NBA market (`docs/decisions/2026-10-16-a1-league.md`). Novig's NBA rules text is **unverified — A2**.
+Sources: the `voids: FMV` catalog field is observed on every NBA market (`docs/decisions/2026-10-16-a1-league.md`). Novig's rules are its exchange filing "NBA Winner" (ticker `NBAWIN`, [filing](https://ludlow-filings.s3.us-east-1.amazonaws.com/NBA-winner-anchor-2.0-a.pdf)), read 2026-12-24. **Verified** here means read in that filing, not observed in a settlement. A forfeit before tip-off also settles at fair value.
 
 ## 3. Settlement equivalence
 
@@ -41,10 +42,10 @@ The verdicts and their meaning are those of `docs/measurement-contract.md` §3, 
 - a postponement (N2, N3) is known before the close, so it never has a trusted off for its scheduled date;
 - an incomplete game (N4) is decided after the off, independently of the entry's side.
 
-**Current verdicts:** every pair is `pending` until Novig's NBA rules, and each entry venue's NBA house rules, are read.
+**Current verdicts:** every pair is `pending` until each entry venue's NBA house rules are read. Novig's side is read.
 
 ## 4. Open items
 
-1. **Novig's NBA rules text:** what happens on postponement, cancellation and abandonment (A2).
-2. **The official NBA source:** the `gameId` meaning, schedule revisions, final results and the tip-off time. Also its terms for personal research use (A2). The A1 collector archives the source's raw responses from day one, so A2 can parse them later.
+1. **Novig's NBA rules text:** read 2026-12-24 (section 2). Still to check: which filing version governed games before today.
+2. **The official NBA source:** the `gameId` meaning, schedule revisions, final results and the tip-off time. Also its terms for personal research use (A2). *Corrected 2026-12-24:* this said the A1 collector archives the source from day one. It never did.
 3. **Entry venues' NBA house rules** (A4).

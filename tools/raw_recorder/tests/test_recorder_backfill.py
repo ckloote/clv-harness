@@ -8,7 +8,9 @@ import json
 import os
 from collections import Counter
 from datetime import date
+from unittest.mock import AsyncMock
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from raw_recorder import backfill, cli
@@ -139,7 +141,8 @@ def backfill_config(tmp_path, base):
         "root": str(tmp_path / "archive-hist"), "seasons": [2026], "game_types": "R,F,D,L,W",
         "lookback_s": 115200, "candles_per_request": 5000, "trades_page_limit": 1000,
         "novig_first_day": "2026-08-03", "novig_data_url": base, "novig_data_path": "/reporting/trade-data",
-        "rest_timeout_s": 10, "segment_max_s": 300, "min_interval_s": {}})
+        "rest_timeout_s": 10, "segment_max_s": 300, "min_interval_s": {},
+        "kalshi_nba": {"series": "KXNBAGAME", "first_day": "2026-10-29", "settle_s": 43200, "concurrency": 2}})
 
 
 def fake_signer(method, path, raw_query, body):
@@ -186,7 +189,8 @@ async def test_a_rerun_fetches_only_what_is_missing_or_can_change(tmp_path, monk
     xs = rest_exchanges(iter_archive(cfg.backfill_root))
     assert len(xs) == sum(first.values()) + sum(second.values()) - trade_page_keys(first) - trade_page_keys(second)
     assert all(x.complete is not None for x in xs.values())
-    assert {p.parent.parent.name for p in cfg.backfill_root.rglob("*.jsonl.gz")} == set(backfill.SOURCES.values())
+    assert {p.parent.parent.name for p in cfg.backfill_root.rglob("*.jsonl.gz")} == {
+        "mlb_hist", "kalshi_hist", "novig_hist"}
     assert not cfg.archive_root.exists()
 
 
@@ -464,3 +468,168 @@ async def test_novig_history_is_fetched_again_until_it_is_final(tmp_path, monkey
     done = backfill.load_done(cfg.backfill_root)
     bodies = [json.loads(b) for k, (b, _) in done.items() if "/v3/history/" in k[1]]
     assert bodies and all(backfill.market_final(json.dumps(b)) or b.get("status") == "FINAL" for b in bodies)
+
+
+# -- NBA tip-offs (A2) -------------------------------------------------------------------------------------
+
+def play(kind, clock, wall, supplier="txodds"):
+    return {"event_type": kind, "clock": clock, "wall_clock": wall, "play_id": f"{supplier}:{wall}"}
+
+
+def milestone(mid, start, league="NBA", series="KXNBAGAME"):
+    return {"id": mid, "start_date": start, "details": {"league": league},
+            "primary_event_tickers": [f"{series}-{mid}", f"KXNBASPREAD-{mid}"]}
+
+
+class Nba:
+    """Kalshi's milestones over two pages, and their play-by-play, newest play first."""
+
+    def __init__(self):
+        self.hits: Counter = Counter()
+        tip = [play("twopointmade", "11:40", 120), play("opentip", "12:00", 100)]
+        self.plays = {"tip": tip, "cut": [play("threepointmade", "5:26", 900)], "none": None, "tonight": tip}
+        self.statuses = {}
+        self.fail: set[str] = set()
+        self.starts = {"tip": "2026-11-05T01:00:00Z", "cut": "2026-11-26T03:00:00Z", "none": "2026-11-27T00:00:00Z"}
+        self.app = web.Application()
+        self.app.router.add_get("/milestones", self.milestones)
+        self.app.router.add_get("/live_data/milestone/{m}/game_stats", self.game_stats)
+        self.app.router.add_get("/live_data/milestone/{m}", self.live)
+
+    async def milestones(self, request):
+        self.hits[request.path] += 1
+        if request.query.get("cursor") == "p2":
+            return web.json_response({"cursor": "", "milestones": [
+                milestone("none", self.starts["none"]),
+                milestone("tonight", "2026-11-30T23:00:00Z")]})             # one hour before NOW_S
+        return web.json_response({"cursor": "p2", "milestones": [
+            milestone("college", "2026-11-05T01:00:00Z", league="NCAAMB", series="KXNCAAMBGAME"),
+            milestone("tip", self.starts["tip"]), milestone("cut", self.starts["cut"])]})
+
+    async def game_stats(self, request):
+        self.hits[request.path] += 1
+        if request.path in self.fail:
+            return web.Response(status=503)
+        plays = self.plays[request.match_info["m"]]
+        return web.json_response({"pbp": {"periods": [{"period_number": 1, "events": plays}]}} if plays else {})
+
+    async def live(self, request):
+        self.hits[request.path] += 1
+        status = self.statuses.get(request.match_info["m"], "closed")
+        return web.json_response({"live_data": {"details": {"status": status}}})
+
+
+@pytest.mark.parametrize("concurrency", [0, -1, True, 1.5, "4"])
+async def test_nba_rejects_invalid_concurrency_before_requesting_milestones(tmp_path, concurrency):
+    cfg = backfill_config(tmp_path, "https://example.invalid")
+    cfg.backfill["kalshi_nba"]["concurrency"] = concurrency
+    fetcher = AsyncMock(spec=backfill.Fetcher)
+    fetcher.get.return_value = None
+    with pytest.raises(ValueError, match=r"backfill\.kalshi_nba\.concurrency must be a positive integer"):
+        await backfill.kalshi_nba(fetcher, cfg.backfill, cfg.kalshi["base_url"], [], NOW_S)
+    fetcher.get.assert_not_awaited()
+
+
+async def test_zero_nba_concurrency_fails_before_opening_the_archive(tmp_path, monkeypatch, capsys):
+    cfg = backfill_config(tmp_path, "https://example.invalid")
+    cfg.backfill["kalshi_nba"]["concurrency"] = 0
+    assert await run_cli(cfg, monkeypatch, ["kalshi_nba"]) == 2
+    assert "backfill.kalshi_nba.concurrency must be a positive integer" in capsys.readouterr().err
+    assert not cfg.backfill_root.exists()
+
+
+async def test_nba_games_are_fetched_once_settled_and_again_only_when_they_can_change(tmp_path, monkeypatch, capsys):
+    v = Nba()
+    srv = TestServer(v.app)
+    await srv.start_server()
+    stats = lambda m: f"/live_data/milestone/{m}/game_stats"
+    try:
+        cfg = backfill_config(tmp_path, str(srv.make_url("")).rstrip("/"))
+        assert await run_cli(cfg, monkeypatch, ["kalshi_nba"]) == 0
+        first, out = Counter(v.hits), capsys.readouterr().out
+        v.hits.clear()
+        assert await run_cli(cfg, monkeypatch, ["kalshi_nba"]) == 0
+        second = Counter(v.hits)
+        v.hits.clear()
+        v.starts["tip"] = "2026-12-03T01:00:00Z"            # postponed: the same milestone, a later start
+        assert await run_cli(cfg, monkeypatch, ["kalshi_nba"], now_s=NOW_S + 4 * 86400) == 0
+        third = Counter(v.hits)
+    finally:
+        await srv.close()
+    live = lambda m: f"/live_data/milestone/{m}"
+    assert first == Counter({"/milestones": 2, **{p(m): 1 for m in ("tip", "cut", "none") for p in (stats, live)}})
+    for part in ("'games': 3", "'with_tip': 1", "'plays_without_tip': 1", "'no_plays': 1", "'not_settled': 1"):
+        assert part in out
+    assert second == Counter({"/milestones": 2, stats("none"): 1})          # only the game with no plays
+    assert third[stats("tip")] == third[live("tip")] == 1 and third[stats("cut")] == 0
+    xs = rest_exchanges(iter_archive(cfg.backfill_root))
+    assert len(xs) == sum(first.values()) + sum(second.values()) + sum(third.values())
+    assert {p.parent.parent.name for p in cfg.backfill_root.rglob("*.jsonl.gz")} == {"kalshi_nba_hist"}
+
+
+async def test_an_nba_game_is_fetched_again_until_a_copy_was_saved_after_it_closed(tmp_path, monkeypatch):
+    v = Nba()
+    srv = TestServer(v.app)
+    await srv.start_server()
+    path = "/live_data/milestone/tip"
+    runs = []
+    try:
+        cfg = backfill_config(tmp_path, str(srv.make_url("")).rstrip("/"))
+        for hour, status in enumerate(("inprogress", "closed", "closed")):
+            v.statuses["tip"] = status
+            v.hits.clear()
+            assert await run_cli(cfg, monkeypatch, ["kalshi_nba"], now_s=NOW_S + hour * 3600) == 0
+            runs.append(Counter(v.hits))
+    finally:
+        await srv.close()
+    assert [r[path] for r in runs] == [1, 1, 0]
+    assert [r[path + "/game_stats"] for r in runs] == [1, 1, 0]     # the in-progress copy may be partial
+
+
+async def test_a_play_by_play_older_than_the_closed_status_is_fetched_again(tmp_path, monkeypatch):
+    """The game closes and its status is saved, but the play-by-play request fails: the partial
+    copy an earlier run saved must not pass for the final one."""
+    v = Nba()
+    srv = TestServer(v.app)
+    await srv.start_server()
+    stats, codes, hits = "/live_data/milestone/tip/game_stats", [], []
+    try:
+        cfg = backfill_config(tmp_path, str(srv.make_url("")).rstrip("/"))
+        for hour, (status, fails) in enumerate((("inprogress", False), ("closed", True), ("closed", False),
+                                                ("closed", False))):
+            v.statuses["tip"], v.fail = status, {stats} if fails else set()
+            v.hits.clear()
+            codes.append(await run_cli(cfg, monkeypatch, ["kalshi_nba"], now_s=NOW_S + hour * 3600))
+            hits.append(v.hits[stats])
+    finally:
+        await srv.close()
+    assert codes == [0, 1, 0, 0] and hits == [1, 1, 1, 0]
+
+
+def test_an_unnamed_backfill_stays_with_b1s_sources(monkeypatch):
+    got = {}
+
+    async def fake(cfg, sources, ranges):
+        got["sources"] = sources
+        return 0
+    monkeypatch.setattr(cli, "_backfill", fake)
+    monkeypatch.setattr(cli, "load_config", lambda p: None)
+    assert cli.main(["backfill"]) == 0 and got["sources"] == ["mlb", "kalshi", "novig"]
+
+
+def test_a_tip_counts_only_as_the_earliest_play_at_twelve_minutes():
+    def s(*plays):
+        return backfill.game_stats_summary(json.dumps({"pbp": {"periods": [{"period_number": 1, "events": plays}]}}))
+
+    assert s(play("rebound", "11:30", 130), play("opentip", "12:00", 100)) == {"plays": 2, "tip": True}
+    assert not s(play("opentip", "12:00", 100), play("foul", "12:00", 90))["tip"]       # something came first
+    assert not s(play("opentip", "5:00", 100))["tip"]                                   # an overtime tip
+    assert not s(play("opentip", "12:00", 100, supplier="statsperform"))["tip"]             # times come in batches
+    assert backfill.game_stats_summary("{}") == {"plays": 0, "tip": False}
+
+
+def test_a_tip_requires_period_one_even_when_the_feed_is_cut_short():
+    events = [play("opentip", "12:00", 100)]
+    for period in ({"period_number": 2, "events": events}, {"events": events}):
+        body = json.dumps({"pbp": {"periods": [period]}})
+        assert backfill.game_stats_summary(body) == {"plays": 1, "tip": False}
