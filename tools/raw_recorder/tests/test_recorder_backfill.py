@@ -487,6 +487,7 @@ class Nba:
         tip = [play("twopointmade", "11:40", 120), play("opentip", "12:00", 100)]
         self.plays = {"tip": tip, "cut": [play("threepointmade", "5:26", 900)], "none": None, "tonight": tip}
         self.statuses = {}
+        self.fail: set[str] = set()
         self.starts = {"tip": "2026-11-05T01:00:00Z", "cut": "2026-11-26T03:00:00Z", "none": "2026-11-27T00:00:00Z"}
         self.app = web.Application()
         self.app.router.add_get("/milestones", self.milestones)
@@ -505,6 +506,8 @@ class Nba:
 
     async def game_stats(self, request):
         self.hits[request.path] += 1
+        if request.path in self.fail:
+            return web.Response(status=503)
         plays = self.plays[request.match_info["m"]]
         return web.json_response({"pbp": {"periods": [{"period_number": 1, "events": plays}]}} if plays else {})
 
@@ -543,7 +546,7 @@ async def test_nba_games_are_fetched_once_settled_and_again_only_when_they_can_c
     assert {p.parent.parent.name for p in cfg.backfill_root.rglob("*.jsonl.gz")} == {"kalshi_nba_hist"}
 
 
-async def test_nba_live_status_is_fetched_again_until_closed_even_when_start_is_unchanged(tmp_path, monkeypatch):
+async def test_an_nba_game_is_fetched_again_until_a_copy_was_saved_after_it_closed(tmp_path, monkeypatch):
     v = Nba()
     srv = TestServer(v.app)
     await srv.start_server()
@@ -559,7 +562,27 @@ async def test_nba_live_status_is_fetched_again_until_closed_even_when_start_is_
     finally:
         await srv.close()
     assert [r[path] for r in runs] == [1, 1, 0]
-    assert [r[path + "/game_stats"] for r in runs] == [1, 0, 0]
+    assert [r[path + "/game_stats"] for r in runs] == [1, 1, 0]     # the in-progress copy may be partial
+
+
+async def test_a_play_by_play_older_than_the_closed_status_is_fetched_again(tmp_path, monkeypatch):
+    """The game closes and its status is saved, but the play-by-play request fails: the partial
+    copy an earlier run saved must not pass for the final one."""
+    v = Nba()
+    srv = TestServer(v.app)
+    await srv.start_server()
+    stats, codes, hits = "/live_data/milestone/tip/game_stats", [], []
+    try:
+        cfg = backfill_config(tmp_path, str(srv.make_url("")).rstrip("/"))
+        for hour, (status, fails) in enumerate((("inprogress", False), ("closed", True), ("closed", False),
+                                                ("closed", False))):
+            v.statuses["tip"], v.fail = status, {stats} if fails else set()
+            v.hits.clear()
+            codes.append(await run_cli(cfg, monkeypatch, ["kalshi_nba"], now_s=NOW_S + hour * 3600))
+            hits.append(v.hits[stats])
+    finally:
+        await srv.close()
+    assert codes == [0, 1, 0, 0] and hits == [1, 1, 1, 0]
 
 
 def test_an_unnamed_backfill_stays_with_b1s_sources(monkeypatch):

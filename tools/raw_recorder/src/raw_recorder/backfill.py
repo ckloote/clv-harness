@@ -206,6 +206,10 @@ class Fetcher:
         self.stats.failed.append((source, path, query, res.status or res.failure))
         return None
 
+    def fetched_at(self, source: str, base: str, path: str) -> int:
+        """When the copy held of a request without a query completed, in milliseconds."""
+        return self.done[_key(source, base.rstrip("/") + path)][1]
+
 
 # -- date ranges ---------------------------------------------------------------------------------------
 
@@ -358,8 +362,9 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
     """The play-by-play and last live status of every NBA game that started at least
     `settle_s` ago. A milestone is a game when its league is the NBA and it names an event
     of the game-winner series. A copy fetched before the game settled is fetched again (a
-    postponed game keeps its milestone and moves its start). Subsequent runs retry the
-    play-by-play until it has plays and the live status until Kalshi reports 'closed'."""
+    postponed game keeps its milestone and moves its start). The status comes first:
+    each run fetches it again until Kalshi reports 'closed', and the play-by-play until a copy
+    with plays was fetched after that, so a game still in progress never leaves a partial one."""
     c, seen = cfg["kalshi_nba"], Counter()
     listed = await _pages(f, base, "/milestones", {"limit": "500", "type": "basketball_game",
                                                    "minimum_start_date": f"{c['first_day']}T00:00:00Z"},
@@ -375,12 +380,12 @@ async def kalshi_nba(f: Fetcher, cfg: dict, base: str, ranges: Ranges, now_s: in
         subjects = [f"kalshi:milestone:{mid}"] + [f"kalshi:event:{t}" for t in tickers]
         settled_ms = (start_s + c["settle_s"]) * 1000
         async with gate:
-            got = await f.get("kalshi_nba_hist", "kalshi", base, f"/live_data/milestone/{mid}/game_stats",
-                              purpose="game_stats", subjects=subjects, final_after_ms=settled_ms,
-                              final=lambda s: s["plays"] > 0)
-            await f.get("kalshi_nba_hist", "kalshi", base, f"/live_data/milestone/{mid}",
-                        purpose="live_data", subjects=subjects, final_after_ms=settled_ms,
-                        final=lambda status: status == "closed")
+            live = f"/live_data/milestone/{mid}"
+            closed = await f.get("kalshi_nba_hist", "kalshi", base, live, purpose="live_data", subjects=subjects,
+                                 final_after_ms=settled_ms, final=lambda status: status == "closed") == "closed"
+            after = max(settled_ms, f.fetched_at("kalshi_nba_hist", base, live)) if closed else settled_ms
+            got = await f.get("kalshi_nba_hist", "kalshi", base, live + "/game_stats", purpose="game_stats",
+                              subjects=subjects, final_after_ms=after, final=lambda s: closed and s["plays"] > 0)
         if got is not None:
             seen["with_tip" if got["tip"] else "plays_without_tip" if got["plays"] else "no_plays"] += 1
 
